@@ -1481,11 +1481,14 @@ namespace ViperConfig4
                                                             : (ocOn ? L("需 v1.07 持久", "v1.07 to save") : ""));
                     }
 
-                    _tglLockPollingRate.Enabled = hookOn && t.PersistSupported;
-                    _tglLockPollingRate.Checked = t.PersistLockPollingRate;
-                    _lblLockRateHint.Text = t.PersistLockPollingRate
-                        ? L("● 已开启（移动中锁满回报率 · 静止不发空包 · 无线略增功耗）", "● Active (locked while moving · silent when idle · slightly higher wireless power)")
-                        : L("移动中锁定所选回报率 · 静止不发空包 · 无线模式略增功耗", "Lock polling rate while moving · Silent when idle · Slightly higher wireless power");
+                    bool canLockRate = hookOn && t.PersistSupported && ViperTransport.IsLockRateSupported(_snap.FirmwareVersion);
+                    _tglLockPollingRate.Enabled = canLockRate;
+                    _tglLockPollingRate.Checked = canLockRate && t.PersistLockPollingRate;
+                    _lblLockRateHint.Text = !canLockRate
+                        ? L("需刷入 v1.10.00+ 固件才可启用（当前固件不支持）", "Requires v1.10.00+ firmware (unsupported on current FW)")
+                        : (t.PersistLockPollingRate
+                            ? L("● 已开启（移动中锁满回报率 · 静止不发空包 · 无线略增功耗）", "● Active (locked while moving · silent when idle · slightly higher wireless power)")
+                            : L("移动中锁定所选回报率 · 静止不发空包 · 无线模式略增功耗", "Lock polling rate while moving · Silent when idle · Slightly higher wireless power"));
 
                     _chkDisableRest.Checked = t.DisableRest;
                     _chkAngleSnap.Checked = (t.AngleSnapping == 1);
@@ -1721,14 +1724,14 @@ namespace ViperConfig4
                     }
                 }
 
-                // 写完 LOD 或其他可能扰动传感器的参数后，补一次锁相检查；若改了 LOD 且处于 4K/8K 锁相态则主动软重训防止跳过 40 拍半失锁
+                // 写完 LOD 或其他可能扰动传感器的参数后，补一次锁相检查；有线/无线 4K/8K 改 LOD 均主动软重训防止跳过 40 拍半失锁
                 bool touchedSensor = lodChanged || dpiChanged || sensorWriteDone;
-                if (touchedSensor && _snap.HookActive && !_snap.Sensor.PersistFrameSyncOff && _tglFrameSync.Checked)
+                if (touchedSensor && _snap.HookActive && _snap.Sensor != null && !_snap.Sensor.PersistFrameSyncOff && _tglFrameSync.Checked)
                 {
                     int curRate = _selectedRate > 0 ? _selectedRate : (_snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000);
                     int expFps = ViperTransport.FpsModeToHz(desiredFpsOverride);
                     if (expFps <= 0) expFps = (_tglOc16k.Checked && curRate >= 8000) ? 16000 : curRate;
-                    bool forceRetrain = lodChanged && (curRate >= 4000) && (_snap.Pid == 0x00E6);
+                    bool forceRetrain = lodChanged && (curRate >= 4000);
                     bool retrained; string lockNote;
                     bool lockOk = _transport.EnsureClean8KLock(curRate, expFps, forceRetrain, out retrained, out lockNote);
                     allOk &= lockOk;
@@ -1738,20 +1741,36 @@ namespace ViperConfig4
             }
             else if (_currentTab == 2)
             {
-                bool aok = _transport.SetRotationAngle(_sldAngle.Value);
-                allOk &= aok; log.Add("角度:" + (aok ? "OK" : "FAIL"));
+                bool angleChanged = (_sldAngle.Value != _snap.RotationAngle);
+                bool dynChanged = (_chkDynEn.Checked != _snap.DynEnabled) ||
+                                  (_cmbDynMode.SelectedIndex != _snap.DynMode) ||
+                                  ((int)_numDynThresh.Value != _snap.DynThreshold);
+                bool curveWrite = (_cmbDynMode.SelectedIndex == 3);
+                bool p2Touched = false;
 
-                bool dok = _transport.SetDynSensitivity(_chkDynEn.Checked, _cmbDynMode.SelectedIndex, (int)_numDynThresh.Value);
-                allOk &= dok; log.Add("动态灵敏度:" + (dok ? "OK" : "FAIL"));
+                if (angleChanged)
+                {
+                    bool aok = _transport.SetRotationAngle(_sldAngle.Value);
+                    allOk &= aok; log.Add("角度:" + (aok ? "OK" : "FAIL"));
+                    p2Touched |= aok;
+                }
 
-                if (_cmbDynMode.SelectedIndex == 3)
+                if (dynChanged)
+                {
+                    bool dok = _transport.SetDynSensitivity(_chkDynEn.Checked, _cmbDynMode.SelectedIndex, (int)_numDynThresh.Value);
+                    allOk &= dok; log.Add("动态灵敏度:" + (dok ? "OK" : "FAIL"));
+                    p2Touched |= dok;
+                }
+
+                if (curveWrite)
                 {
                     bool cok = _transport.WriteCustomCurve(_curveCanvas.ExportTo250());
                     allOk &= cok; log.Add("自定义曲线:" + (cok ? "OK" : "FAIL"));
+                    p2Touched |= cok;
                 }
 
-                // 角度与动态灵敏度均属原厂 Class 11 传感器命令，写完后补一次锁相检查并按需软重训
-                if (_snap.HookActive && !_snap.Sensor.PersistFrameSyncOff && _snap.Sensor.FrameSyncEnabled)
+                // 仅在角度或动态灵敏度确实发生写入时，补一次锁相检查并按需软重训
+                if (p2Touched && _snap.HookActive && _snap.Sensor != null && !_snap.Sensor.PersistFrameSyncOff && _snap.Sensor.FrameSyncEnabled)
                 {
                     int curRate = _snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000;
                     int expFps = ViperTransport.FpsModeToHz(_snap.Sensor.PersistFpsOverride);
@@ -1914,6 +1933,12 @@ namespace ViperConfig4
                 return;
             }
             if (!_snap.Connected || !_snap.HookActive) return;
+            if (!ViperTransport.IsLockRateSupported(_snap.FirmwareVersion))
+            {
+                SetStatus(L("⚠ 需刷入 v1.10.00+ 固件才支持锁定回报率。", "⚠ v1.10.00+ firmware required for Lock Polling Rate."), UiTheme.Warn);
+                BindSnapshotToUi();
+                return;
+            }
 
             _presetBusy = true;
             Cursor = Cursors.WaitCursor;

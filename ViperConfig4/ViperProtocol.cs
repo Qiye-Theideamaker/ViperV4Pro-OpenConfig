@@ -567,21 +567,17 @@ namespace ViperConfig4
             return false;
         }
 
-        public bool WritePersistentSensor(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB)
+        public static bool IsLockRateSupported(string fwVer)
         {
-            return WritePersistentSensor(disableRest, angleSnap, downshift, deadzone, landA, landB, false, false);
+            if (string.IsNullOrEmpty(fwVer)) return false;
+            string[] parts = fwVer.Trim().Split('.');
+            int maj, min;
+            if (parts.Length >= 2 && int.TryParse(parts[0], out maj) && int.TryParse(parts[1], out min))
+                return maj > 1 || (maj == 1 && min >= 10);
+            return false;
         }
 
-        public bool WritePersistentSensor(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB, bool oc16k, bool frameSyncOff)
-        {
-            return WritePersistentSensor(disableRest, angleSnap, downshift, deadzone, landA, landB, oc16k, frameSyncOff, 0);
-        }
-
-        public bool WritePersistentSensor(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB, bool oc16k, bool frameSyncOff, byte fpsOverride)
-        {
-            return WritePersistentSensor(disableRest, angleSnap, downshift, deadzone, landA, landB, oc16k, frameSyncOff, fpsOverride, false);
-        }
-
+        // 仅保留 10 参数完整重载（强制所有调用点显式传入 lockPollingRate，防止意外清零 flags bit5）
         public bool WritePersistentSensor(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB, bool oc16k, bool frameSyncOff, byte fpsOverride, bool lockPollingRate)
         {
             // 帧同步关闭（自由异步）与 16K 锁相互斥
@@ -678,9 +674,9 @@ namespace ViperConfig4
                 return false;
             }
 
-            // 通过切一次邻近轮询率再切回，触发 MCU 重新执行 Mode 分发（不重入互斥锁，安全零死锁）
+            // 中间档仅切换运行态 (selector=0) 触发 MCU 重跑 Mode 分发，不写 Flash；最后切回目标档保持持久态
             int tmpHz = (curHz == 8000) ? 4000 : ((curHz == 4000) ? 2000 : ((curHz == 2000) ? 1000 : 2000));
-            SetPollingRate(tmpHz);
+            SetPollingRateLiveOnly(tmpHz);
             Thread.Sleep(180);
             ok &= SetPollingRate(curHz);
             Thread.Sleep(240);
@@ -724,7 +720,11 @@ namespace ViperConfig4
             return ok;
         }
 
-        // 收紧 4K / 8K / 16K 锁相判定：不仅看 b24:40==0x41，还同时核验 b24:41 分频、b24:46 锁相标志、b6:57 帧周期与 b6:53 同步通道
+        // 严格按原厂 Mode A–D 反汇编出处核验锁相状态：
+        //   ModeA (8K, 0x08079DE8): b6:53=0x02(9E88), b6:57=0x64(9E9C), b24:46=0x80(9F50), b24:41=0x11(A044, 16K=0x10), b24:40=0x41(A04E)
+        //   ModeB (4K, 0x0807A09C): b6:53=0x02(A13C), b6:57=0x32(A150), b24:46=0x00(A204), b24:41=0x12(A2E2), b24:40=0x41(A2EC)
+        //   ModeC (2K, 0x0807A340): b6:53=0x02(A3E0), b6:57=0x19(A3F4), b24:46=0x00(A4A8), b24:41=0x13(A588), b24:40=0x41(A592)
+        //   ModeD (1K, 0x0807A5E4): b6:53=0x02(A684), b6:57=0x19(A698), b24:46=0x00(A74C), b24:41=0x14(A82C), b24:40=0x41(A836)
         static bool IsLockHealthy(int effectiveHz, byte b40, byte b41, byte b46, byte b657, byte b653)
         {
             if (b40 != 0x41 || b653 == 0x01) return false;
@@ -773,11 +773,11 @@ namespace ViperConfig4
                 return true; // 锁相完好且无需强制重训，绝不触碰轮询率
             }
 
-            // 触发原厂 Mode 重训：4K 走 4K→8K→4K（触发完整高频约 40 拍训练），8K 走 8K→4K→8K
+            // 触发原厂 Mode 重训：中间档仅切运行态 (selector=0) 不写 Flash，最后切回目标档保持持久态
             int tmpHz = (targetHz == 8000) ? 4000 : ((targetHz == 4000) ? 8000 : 4000);
             for (int attempt = 0; attempt < 2; attempt++)
             {
-                SetPollingRate(tmpHz);
+                SetPollingRateLiveOnly(tmpHz);
                 Thread.Sleep(200);
                 SetPollingRate(targetHz);
                 Thread.Sleep(260);
@@ -1315,6 +1315,16 @@ namespace ViperConfig4
         }
 
         // === 原生写入 API（全部读回验证） ===
+        // 仅切换运行态轮询率 (selector=0)，不写板载 Flash（用于软重训临时中间档，避免反复擦写 Flash）
+        public bool SetPollingRateLiveOnly(int hz)
+        {
+            byte code = HzToCode(hz);
+            if (code == 0) return false;
+            byte[] o; int st;
+            ErrorReporter.Log("INFO", string.Format("SetPollingRateLiveOnly({0} Hz, code={1}, PID=0x{2:X4})", hz, code, ActivePid));
+            return Exchange(MOUSE_TX, 0, 0x40, new byte[] { 0, code }, 2, out o, out st);
+        }
+
         public bool SetPollingRate(int hz)
         {
             byte code = HzToCode(hz);

@@ -163,14 +163,18 @@ namespace ViperConfig4
                     byte b41 = _snap.Sensor.Reg24_41;
                     byte b46 = _snap.Sensor.Reg24_46;
                     bool live = _snap.Sensor.LiveSpiRead;
-                    // 打开错误诊断报告时按需直读一次 b24:40/41/46（绝不在待机时轮询，零驻留）
+                    // 打开错误诊断报告时按需直读一次 b24:40/41/46（绝不在待机时轮询，零驻留；加 try/catch 失败则退回缓存值）
                     if (!_previewMode && _snap.Connected && _snap.HookActive)
                     {
-                        byte r40, r41, r46;
-                        if (_transport.SpiRead(24, 0x40, out r40) && _transport.SpiRead(24, 0x41, out r41) && _transport.SpiRead(24, 0x46, out r46))
+                        try
                         {
-                            b40 = r40; b41 = r41; b46 = r46; live = true;
+                            byte r40, r41, r46;
+                            if (_transport.SpiRead(24, 0x40, out r40) && _transport.SpiRead(24, 0x41, out r41) && _transport.SpiRead(24, 0x46, out r46))
+                            {
+                                b40 = r40; b41 = r41; b46 = r46; live = true;
+                            }
                         }
+                        catch { }
                     }
                     lockRegs = string.Format("b24:40=0x{0:X2}, b24:41=0x{1:X2}, b24:46=0x{2:X2} ({3})",
                         b40, b41, b46, live ? "LiveSPI" : "RAM");
