@@ -1256,8 +1256,8 @@ namespace ViperConfig4
             if (_snap.Connected)
             {
                 if (string.Equals((_snap.FirmwareVersion ?? "").Trim(), "1.10.00", StringComparison.Ordinal))
-                    SetStatus(_zh ? "⚠ 当前固件 1.10.00 有已知瞬移问题，请刷入 1.11.00 或回滚"
-                                  : "⚠ Firmware 1.10.00 has a known cursor-jump issue — please flash 1.11.00 or roll back", UiTheme.Err);
+                    SetStatus(_zh ? "⚠ 当前固件 1.10.00 有已知瞬移问题，请刷入 1.11.00-beta 或回滚"
+                                  : "⚠ Firmware 1.10.00 has a known cursor-jump issue — please flash 1.11.00-beta or roll back", UiTheme.Err);
                 else
                     SetStatus(_zh ? string.Format("已连接 Viper V4 Pro (0x{0:X4}) · FW {1} · {2}", _snap.Pid, _snap.FirmwareVersion, _snap.HookActive ? "Livehook 已就绪" : "原厂模式")
                                   : string.Format("Connected Viper V4 Pro (0x{0:X4}) · FW {1}", _snap.Pid, _snap.FirmwareVersion), UiTheme.Accent);
@@ -1270,7 +1270,7 @@ namespace ViperConfig4
         {
             _snap = new DeviceSnapshot
             {
-                Connected = true, Pid = 0x00E6, FirmwareVersion = "1.11.00", HookActive = true,
+                Connected = true, Pid = 0x00E6, FirmwareVersion = "1.11.00-beta", HookActive = true,
                 BatteryPercent = 88, Charging = 0, PollingRateHz = 8000, ActiveStage = 2,
                 LodAsymmetric = true, LodLift = 11, LodLand = 3, SleepSeconds = 300, LowBatteryPercent = 30,
                 DynEnabled = false, DynMode = 3, DynThreshold = 0, RotationAngle = 0, CustomCurveValid = true,
