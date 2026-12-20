@@ -106,9 +106,7 @@ namespace ViperConfig4
         readonly QuickPresetCard[] _presetBtns = new QuickPresetCard[4];
         bool _presetBusy = false;
         bool _animateSensorSlidersOnce = false;
-        ToggleSwitch _tglFrameSync, _tglOc16k, _tglLockPollingRate;
-        Panel _pnlLockRateRow;
-        Label _lblLockRateHint;
+        ToggleSwitch _tglFrameSync, _tglOc16k;
         readonly Button[] _fpsBtns = new Button[5];
         Label _lblFpsCompare, _lblFpsHint;
         byte _selectedFpsMode = 0;
@@ -1256,8 +1254,14 @@ namespace ViperConfig4
             UpdateBadges();
             CheckFirmwareUpdates(true);
             if (_snap.Connected)
-                SetStatus(_zh ? string.Format("已连接 Viper V4 Pro (0x{0:X4}) · FW {1} · {2}", _snap.Pid, _snap.FirmwareVersion, _snap.HookActive ? "Livehook 已就绪" : "原厂模式")
-                              : string.Format("Connected Viper V4 Pro (0x{0:X4}) · FW {1}", _snap.Pid, _snap.FirmwareVersion), UiTheme.Accent);
+            {
+                if (string.Equals((_snap.FirmwareVersion ?? "").Trim(), "1.10.00", StringComparison.Ordinal))
+                    SetStatus(_zh ? "⚠ 当前固件 1.10.00 有已知瞬移问题，请刷入 1.11.00 或回滚"
+                                  : "⚠ Firmware 1.10.00 has a known cursor-jump issue — please flash 1.11.00 or roll back", UiTheme.Err);
+                else
+                    SetStatus(_zh ? string.Format("已连接 Viper V4 Pro (0x{0:X4}) · FW {1} · {2}", _snap.Pid, _snap.FirmwareVersion, _snap.HookActive ? "Livehook 已就绪" : "原厂模式")
+                                  : string.Format("Connected Viper V4 Pro (0x{0:X4}) · FW {1}", _snap.Pid, _snap.FirmwareVersion), UiTheme.Accent);
+            }
             else
                 SetStatus(_zh ? "当前无线接口鼠标侧未响应（可能处于休眠或已插 USB 线），请唤醒鼠标或切换至 00E5 有线接口。" : "Mouse interface did not respond (sleeping or on USB cable).", UiTheme.Warn);
         }
@@ -1266,7 +1270,7 @@ namespace ViperConfig4
         {
             _snap = new DeviceSnapshot
             {
-                Connected = true, Pid = 0x00E6, FirmwareVersion = "1.10.00", HookActive = true,
+                Connected = true, Pid = 0x00E6, FirmwareVersion = "1.11.00", HookActive = true,
                 BatteryPercent = 88, Charging = 0, PollingRateHz = 8000, ActiveStage = 2,
                 LodAsymmetric = true, LodLift = 11, LodLand = 3, SleepSeconds = 300, LowBatteryPercent = 30,
                 DynEnabled = false, DynMode = 3, DynThreshold = 0, RotationAngle = 0, CustomCurveValid = true,
@@ -1481,15 +1485,6 @@ namespace ViperConfig4
                                                             : (ocOn ? L("需 v1.07 持久", "v1.07 to save") : ""));
                     }
 
-                    bool canLockRate = hookOn && t.PersistSupported && ViperTransport.IsLockRateSupported(_snap.FirmwareVersion);
-                    _tglLockPollingRate.Enabled = canLockRate;
-                    _tglLockPollingRate.Checked = canLockRate && t.PersistLockPollingRate;
-                    _lblLockRateHint.Text = !canLockRate
-                        ? L("需刷入 v1.11.00+ 固件才可启用（当前固件不支持）", "Requires v1.11.00+ firmware (unsupported on current FW)")
-                        : (t.PersistLockPollingRate
-                            ? L("● 已开启（移动中锁满回报率 · 静止不发空包 · 无线略增功耗）", "● Active (locked while moving · silent when idle · slightly higher wireless power)")
-                            : L("移动中锁定所选回报率 · 静止不发空包 · 无线模式略增功耗", "Lock polling rate while moving · Silent when idle · Slightly higher wireless power"));
-
                     _chkDisableRest.Checked = t.DisableRest;
                     _chkAngleSnap.Checked = (t.AngleSnapping == 1);
                     _chkDownshift.Checked = t.CpiDownshift;
@@ -1519,7 +1514,6 @@ namespace ViperConfig4
                 else
                 {
                     _tglOc16k.Enabled = false;
-                    if (_tglLockPollingRate != null) { _tglLockPollingRate.Enabled = false; _tglLockPollingRate.Checked = false; }
                     _lblFsPersist.Text = _lbl16kPersist.Text = "";
                     HighlightFpsButtons(false, 0);
                     _lblFpsCompare.Text = "";
@@ -1611,7 +1605,7 @@ namespace ViperConfig4
                         LandingSliderToRegs(_sldLanding.Value, out la0, out lb0);
                         bool fs0 = _tglFrameSync.Checked;
                         bool oc0 = fs0 && _tglOc16k.Checked;
-                        _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz0, la0, lb0, oc0, !fs0, 0, _snap.Sensor.PersistLockPollingRate);
+                        _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz0, la0, lb0, oc0, !fs0, 0);
                         log.Add(L("FPS防呆:已自动恢复跟随", "FPS-Guard:Auto"));
                     }
                 }
@@ -1692,7 +1686,6 @@ namespace ViperConfig4
                     LandingSliderToRegs(_sldLanding.Value, out landA, out landB);
                     bool fsOn = _tglFrameSync.Checked;
                     bool oc16k = fsOn && _tglOc16k.Checked;
-                    bool lockRate = _tglLockPollingRate != null && _tglLockPollingRate.Checked;
                     var st = _snap.Sensor;
                     bool sensorChanged = !st.Valid ||
                         _chkDisableRest.Checked != st.DisableRest ||
@@ -1700,14 +1693,13 @@ namespace ViperConfig4
                         _chkDownshift.Checked != st.CpiDownshift ||
                         dz != (byte)st.DeadzoneRaw ||
                         landA != st.Reg12_4D || landB != st.Reg24_54 ||
-                        fsOn != st.FrameSyncEnabled || oc16k != st.Is16KActive ||
-                        lockRate != st.PersistLockPollingRate;
+                        fsOn != st.FrameSyncEnabled || oc16k != st.Is16KActive;
                     if (sensorChanged)
                     {
                         sensorWriteDone = true;
                         if (_snap.Sensor.PersistSupported)
                         {
-                            bool ok = _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz, landA, landB, oc16k, !fsOn, desiredFpsOverride, lockRate);
+                            bool ok = _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz, landA, landB, oc16k, !fsOn, desiredFpsOverride);
                             allOk &= ok;
                             log.Add(ok ? "传感器持久化:OK" : "传感器持久化:FAIL");
                         }
@@ -1724,19 +1716,19 @@ namespace ViperConfig4
                     }
                 }
 
-                // 写完 LOD 或其他可能扰动传感器的参数后，补一次锁相检查；有线/无线 4K/8K 改 LOD 均主动软重训防止跳过 40 拍半失锁
+                // 仅做纯只读锁相健康检查，绝不在运行中切档重训；若改过 LOD 或检测到锁相未对齐，仅提示用户断电重启恢复原厂锁相
                 bool touchedSensor = lodChanged || dpiChanged || sensorWriteDone;
                 if (touchedSensor && _snap.HookActive && _snap.Sensor != null && !_snap.Sensor.PersistFrameSyncOff && _tglFrameSync.Checked)
                 {
                     int curRate = _selectedRate > 0 ? _selectedRate : (_snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000);
                     int expFps = ViperTransport.FpsModeToHz(desiredFpsOverride);
                     if (expFps <= 0) expFps = (_tglOc16k.Checked && curRate >= 8000) ? 16000 : curRate;
-                    bool forceRetrain = lodChanged && (curRate >= 4000);
-                    bool retrained; string lockNote;
-                    bool lockOk = _transport.EnsureClean8KLock(curRate, expFps, forceRetrain, out retrained, out lockNote);
-                    allOk &= lockOk;
-                    if (retrained) log.Add(L("锁相重训:OK", "LockRetrain:OK"));
-                    else if (!lockOk) log.Add(L("锁相异常", "LockCheck:WARN"));
+                    string lockNote;
+                    bool lockOk = _transport.CheckLockHealthy(curRate, expFps, out lockNote);
+                    if (!lockOk || lodChanged)
+                    {
+                        log.Add(L("建议重启鼠标刷新锁相", "Power-cycle mouse to refresh phase lock"));
+                    }
                 }
             }
             else if (_currentTab == 2)
@@ -1746,40 +1738,23 @@ namespace ViperConfig4
                                   (_cmbDynMode.SelectedIndex != _snap.DynMode) ||
                                   ((int)_numDynThresh.Value != _snap.DynThreshold);
                 bool curveWrite = (_cmbDynMode.SelectedIndex == 3);
-                bool p2Touched = false;
 
                 if (angleChanged)
                 {
                     bool aok = _transport.SetRotationAngle(_sldAngle.Value);
                     allOk &= aok; log.Add("角度:" + (aok ? "OK" : "FAIL"));
-                    p2Touched |= aok;
                 }
 
                 if (dynChanged)
                 {
                     bool dok = _transport.SetDynSensitivity(_chkDynEn.Checked, _cmbDynMode.SelectedIndex, (int)_numDynThresh.Value);
                     allOk &= dok; log.Add("动态灵敏度:" + (dok ? "OK" : "FAIL"));
-                    p2Touched |= dok;
                 }
 
                 if (curveWrite)
                 {
                     bool cok = _transport.WriteCustomCurve(_curveCanvas.ExportTo250());
                     allOk &= cok; log.Add("自定义曲线:" + (cok ? "OK" : "FAIL"));
-                    p2Touched |= cok;
-                }
-
-                // 仅在角度或动态灵敏度确实发生写入时，补一次锁相检查并按需软重训
-                if (p2Touched && _snap.HookActive && _snap.Sensor != null && !_snap.Sensor.PersistFrameSyncOff && _snap.Sensor.FrameSyncEnabled)
-                {
-                    int curRate = _snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000;
-                    int expFps = ViperTransport.FpsModeToHz(_snap.Sensor.PersistFpsOverride);
-                    if (expFps <= 0) expFps = _snap.Sensor.Is16KActive ? 16000 : curRate;
-                    bool retrained; string lockNote;
-                    bool lockOk = _transport.EnsureClean8KLock(curRate, expFps, false, out retrained, out lockNote);
-                    allOk &= lockOk;
-                    if (retrained) log.Add(L("锁相重训:OK", "LockRetrain:OK"));
-                    else if (!lockOk) log.Add(L("锁相异常", "LockCheck:WARN"));
                 }
             }
             else if (_currentTab == 3)
@@ -1910,47 +1885,6 @@ namespace ViperConfig4
                 bool ok = _transport.ApplyFrameSyncAnd16K(_snap.Sensor, fsOn, oc16k, isV7, _zh, out detail, _snap.PollingRateHz);
                 ReadSnapshotAndBind();
                 if (ok) PushHistory(fsOn ? (oc16k ? "开启 16K" : "开启帧同步") : "关闭帧同步", beforeSnap, _snap.Clone());
-                SetStatus((ok ? "✓ " : "⚠ ") + detail, ok ? UiTheme.Accent : UiTheme.Err);
-            }
-            finally
-            {
-                Cursor = Cursors.Default;
-                _presetBusy = false;
-            }
-        }
-
-        void OnLockPollingRateToggled()
-        {
-            if (_presetBusy) return;
-            bool lockOn = _tglLockPollingRate != null && _tglLockPollingRate.Checked;
-            if (_previewMode)
-            {
-                _snap.Sensor.PersistActive = true;
-                if (lockOn) _snap.Sensor.PersistFlags |= 0x20;
-                else _snap.Sensor.PersistFlags &= unchecked((byte)~0x20);
-                BindSnapshotToUi();
-                SetStatus(L("离线预览模式下不会写入设备。", "Preview mode — no device writes."), UiTheme.Warn);
-                return;
-            }
-            if (!_snap.Connected || !_snap.HookActive) return;
-            if (!ViperTransport.IsLockRateSupported(_snap.FirmwareVersion))
-            {
-                SetStatus(L("⚠ 需刷入 v1.11.00+ 固件才支持锁定回报率。", "⚠ v1.11.00+ firmware required for Lock Polling Rate."), UiTheme.Warn);
-                BindSnapshotToUi();
-                return;
-            }
-
-            _presetBusy = true;
-            Cursor = Cursors.WaitCursor;
-            var beforeSnap = _snap.Clone();
-            SetStatus(L("正在写入锁定回报率开关...", "Saving Lock Polling Rate..."), UiTheme.Warn);
-            Application.DoEvents();
-            try
-            {
-                string detail;
-                bool ok = _transport.ApplyLockPollingRate(_snap.Sensor, lockOn, _zh, out detail);
-                ReadSnapshotAndBind();
-                if (ok) PushHistory(lockOn ? "开启锁定回报率" : "关闭锁定回报率", beforeSnap, _snap.Clone());
                 SetStatus((ok ? "✓ " : "⚠ ") + detail, ok ? UiTheme.Accent : UiTheme.Err);
             }
             finally

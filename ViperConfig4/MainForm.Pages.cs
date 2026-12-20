@@ -90,12 +90,6 @@ namespace ViperConfig4
                     }
                     if (_lblFpsHint != null) _lblFpsHint.Width = leftW - 32;
                 }
-                if (_pnlLockRateRow != null)
-                {
-                    _pnlLockRateRow.Width = leftW;
-                    if (_tglLockPollingRate != null) _tglLockPollingRate.Left = leftW - 60;
-                    if (_lblLockRateHint != null) _lblLockRateHint.Width = Math.Max(180, leftW - 88);
-                }
             }
 
             if (_cardFrameSync != null)
@@ -330,10 +324,9 @@ namespace ViperConfig4
         {
             bool exp = _expertMode;
             if (_pnlExpertFpsBlock != null) _pnlExpertFpsBlock.Visible = exp;
-            if (_pnlLockRateRow != null) _pnlLockRateRow.Top = exp ? 150 : 88;
             if (_cardFreqHub != null)
             {
-                _cardFreqHub.Height = exp ? 202 : 140;
+                _cardFreqHub.Height = exp ? 156 : 94;
             }
             if (_cardFrameSync != null)
             {
@@ -466,47 +459,6 @@ namespace ViperConfig4
             };
             _pnlExpertFpsBlock.Controls.Add(_lblFpsHint);
             _cardFreqHub.Controls.Add(_pnlExpertFpsBlock);
-
-            // 第 3 行：锁定回报率开关（标准 / 专家模式均可见，默认关闭，写入板载 flags bit5）
-            _pnlLockRateRow = new Panel
-            {
-                Location = new Point(0, 150),
-                Size = new Size(LEFT_COL_W, 46),
-                BackColor = Color.Transparent
-            };
-            _pnlLockRateRow.Controls.Add(new Panel
-            {
-                Location = new Point(16, 0),
-                Size = new Size(LEFT_COL_W - 32, 1),
-                BackColor = UiTheme.Border,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-            });
-            _pnlLockRateRow.Controls.Add(new Label
-            {
-                Text = L("锁定回报率", "Lock Polling Rate"),
-                Location = new Point(16, 7),
-                AutoSize = true,
-                ForeColor = UiTheme.Text,
-                Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold)
-            });
-            _lblLockRateHint = new Label
-            {
-                Text = L("移动中锁定所选回报率 · 静止不发空包 · 无线模式略增功耗", "Lock polling rate while moving · Silent when idle · Slightly higher wireless power"),
-                Location = new Point(16, 26),
-                Size = new Size(LEFT_COL_W - 88, 16),
-                ForeColor = UiTheme.Dim,
-                Font = new Font("Microsoft YaHei UI", 7.4f)
-            };
-            _tglLockPollingRate = new ToggleSwitch
-            {
-                Location = new Point(LEFT_COL_W - 60, 11),
-                OnColor = UiTheme.Accent,
-                Checked = false,
-                Enabled = false
-            };
-            _tglLockPollingRate.CheckedChanged += (s, e) => { if (!_loadingUi) OnLockPollingRateToggled(); };
-            _pnlLockRateRow.Controls.AddRange(new Control[] { _lblLockRateHint, _tglLockPollingRate });
-            _cardFreqHub.Controls.Add(_pnlLockRateRow);
             p.Controls.Add(_cardFreqHub);
 
             // --- 左栏 Card 2：帧同步与 16K 高频开关（专家模式显示） ---

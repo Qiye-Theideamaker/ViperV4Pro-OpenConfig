@@ -92,7 +92,6 @@ namespace ViperConfig4
         public bool Is16KActive { get { return Reg24_41 == 0x10 && Reg24_46 == 0x80 && Reg24_40 == 0x41; } }
         public bool PersistOc16K { get { return PersistActive && (PersistFlags & 0x08) != 0; } }
         public bool PersistFrameSyncOff { get { return PersistActive && (PersistFlags & 0x10) != 0; } }
-        public bool PersistLockPollingRate { get { return PersistActive && (PersistFlags & 0x20) != 0; } }
 
         public int ActualSensorFps()
         {
@@ -567,24 +566,13 @@ namespace ViperConfig4
             return false;
         }
 
-        // v1.10.00 固件存在 SPI DMA 撕裂缺陷，仅 >= v1.11.00 启用锁定回报率开关
-        public static bool IsLockRateSupported(string fwVer)
-        {
-            if (string.IsNullOrEmpty(fwVer)) return false;
-            string[] parts = fwVer.Trim().Split('.');
-            int maj, min;
-            if (parts.Length >= 2 && int.TryParse(parts[0], out maj) && int.TryParse(parts[1], out min))
-                return maj > 1 || (maj == 1 && min >= 11);
-            return false;
-        }
-
-        // 仅保留 10 参数完整重载（强制所有调用点显式传入 lockPollingRate，防止意外清零 flags bit5）
-        public bool WritePersistentSensor(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB, bool oc16k, bool frameSyncOff, byte fpsOverride, bool lockPollingRate)
+        // 9 参数完整重载（flags 仅使用 bit 0..4，bit 5 保持清零）
+        public bool WritePersistentSensor(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB, bool oc16k, bool frameSyncOff, byte fpsOverride)
         {
             // 帧同步关闭（自由异步）与 16K 锁相互斥
             if (frameSyncOff) oc16k = false;
             if (fpsOverride > 4) fpsOverride = 0;
-            byte flags = (byte)((disableRest ? 1 : 0) | (angleSnap ? 2 : 0) | (downshift ? 4 : 0) | (oc16k ? 8 : 0) | (frameSyncOff ? 16 : 0) | (lockPollingRate ? 32 : 0));
+            byte flags = (byte)((disableRest ? 1 : 0) | (angleSnap ? 2 : 0) | (downshift ? 4 : 0) | (oc16k ? 8 : 0) | (frameSyncOff ? 16 : 0));
             byte[] o; int st;
             if (!Exchange(MOUSE_TX, 11, 0x86, new byte[] { 3, flags, (byte)(deadzone & 0x3F), landA, landB, fpsOverride }, 6, out o, out st))
                 return false;
@@ -592,36 +580,6 @@ namespace ViperConfig4
             bool act; byte rf, rdz, rla, rlb, rfps;
             return ReadPersistentSensor(out act, out rf, out rdz, out rla, out rlb, out rfps) &&
                    act && rf == flags && rdz == (byte)(deadzone & 0x3F) && rla == landA && rlb == landB;
-        }
-
-        // 独立切换锁定回报率 (flags bit5 = 0x20)，保持其他所有持久化设置不变，即时写入板载 Flash
-        public bool ApplyLockPollingRate(SensorTelemetry cur, bool lockOn, bool zh, out string detail)
-        {
-            detail = "";
-            if (!cur.PersistSupported)
-            {
-                detail = zh ? "需要刷入支持持久化补丁的固件才可使用锁定回报率" : "Persistent custom firmware required for Lock Polling Rate";
-                return false;
-            }
-            bool disRest = cur.Valid ? cur.DisableRest : true;
-            bool angSnap = cur.Valid && cur.AngleSnapping == 1;
-            bool downsh  = cur.Valid && cur.CpiDownshift;
-            byte dz      = cur.Valid ? (byte)cur.DeadzoneRaw : (byte)0x28;
-            byte landA   = cur.Valid ? cur.Reg12_4D : (byte)0x02;
-            byte landB   = cur.Valid ? cur.Reg24_54 : (byte)0x20;
-            bool oc16k   = cur.PersistOc16K;
-            bool fsOff   = cur.PersistFrameSyncOff;
-            byte fpsOvr  = cur.PersistFpsOverride;
-            bool ok = WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, oc16k, fsOff, fpsOvr, lockOn);
-            if (!ok)
-            {
-                detail = zh ? "写入板载 Flash 失败" : "Failed to write Flash";
-                return false;
-            }
-            detail = lockOn
-                ? (zh ? "已开启「锁定回报率」（移动中锁定满额回报率 · 静止不发空包 · 已存入板载）" : "Lock Polling Rate ON (locked while moving · silent when idle · saved to Flash)")
-                : (zh ? "已关闭「锁定回报率」（发包行为与原厂一致 · 已存入板载）" : "Lock Polling Rate OFF (matches stock report behavior · saved to Flash)");
-            return true;
         }
 
         public static int FpsModeToHz(byte fpsMode)
@@ -668,28 +626,21 @@ namespace ViperConfig4
             // 使用用户持久化的帧同步开关，避免 1K/2K 低速档原厂未锁相时被误判为「主动关闭帧同步」
             bool fsOff   = (fpsMode == 4) ? false : cur.PersistFrameSyncOff;
 
-            bool ok = WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, oc16k, fsOff, fpsMode, cur.PersistLockPollingRate);
+            bool ok = WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, oc16k, fsOff, fpsMode);
             if (!ok)
             {
                 detail = zh ? "写入板载 Flash 失败" : "Failed to write Flash";
                 return false;
             }
 
-            // 中间档仅切换运行态 (selector=0) 触发 MCU 重跑 Mode 分发，不写 Flash；最后切回目标档保持持久态
-            int tmpHz = (curHz == 8000) ? 4000 : ((curHz == 4000) ? 2000 : ((curHz == 2000) ? 1000 : 2000));
-            SetPollingRateLiveOnly(tmpHz);
-            Thread.Sleep(180);
-            ok &= SetPollingRate(curHz);
-            Thread.Sleep(240);
-
             string[] labels = zh
                 ? new[] { "自动跟随轮询率", "2000 FPS", "4000 FPS", "8000 FPS", "16000 FPS" }
                 : new[] { "Auto (Follow Polling)", "2000 FPS", "4000 FPS", "8000 FPS", "16000 FPS" };
-            string wiredTip = (ActivePid == 0x00E5)
-                ? (zh ? "（有线模式若右上实测未变，请拔插一次 USB 线即可生效）" : " (replug USB once if wired display didn't update)")
-                : "";
-            detail = string.Format(zh ? "传感器内部帧率已设为 {0}（USB 保持 {1} Hz · 重启有效）{2}" : "Sensor FPS set to {0} (USB kept at {1} Hz · Reboot persistent){2}",
-                labels[fpsMode], curHz, wiredTip);
+            string rebootTip = (ActivePid == 0x00E5)
+                ? (zh ? "，请拔插一次 USB 线使新帧率与原厂锁相生效" : " — replug USB once to apply with clean stock phase lock")
+                : (zh ? "，请开关一次鼠标底部电源使新帧率与原厂锁相生效" : " — power-cycle mouse bottom switch to apply with clean stock phase lock");
+            detail = string.Format(zh ? "传感器内部帧率已写入板载 {0}（USB 保持 {1} Hz）{2}" : "Sensor FPS saved to Flash: {0} (USB kept at {1} Hz){2}",
+                labels[fpsMode], curHz, rebootTip);
             return ok;
         }
 
@@ -705,12 +656,9 @@ namespace ViperConfig4
 
         public bool RestoreStock8kSensorBaseline(int curPollingHz = 8000)
         {
-            // 若为 v1.06.00+，必须先清除板载 Flash 持久化标志，防止重训触发 Mode 时再次关闭帧同步
+            // 若为 v1.06.00+，清除板载 Flash 持久化标志，恢复纯原厂基线寄存器（不在运行中切档重训）
             bool dummyAct; byte a, b, c, d;
             if (ReadPersistentSensor(out dummyAct, out a, out b, out c, out d)) ClearPersistentSensor();
-            // 若当前处于异步态，自动软重训锁相并保持用户当前轮询率（绝不强行改到 8K）
-            bool dummyRetrained; string dummyNote;
-            EnsureClean8KLock(curPollingHz > 0 ? curPollingHz : 8000, out dummyRetrained, out dummyNote);
             bool ok = true;
             if (curPollingHz >= 8000) ok &= SpiWriteVerified(24, 0x41, 0x11);
             ok &= SpiModifyBits(0, 0x40, 0x80, 0x80); // DisableRest = ON
@@ -740,20 +688,9 @@ namespace ViperConfig4
             return b41 == 0x14 && b46 == 0x00;
         }
 
-        // 智能按需重训帧同步锁相：支持严格 4K/8K 多寄存器判定与 LOD 后强制 4K→8K→4K 软重训
-        public bool EnsureClean8KLock(out bool retrained, out string note)
+        // 纯只读锁相健康检查：绝不在运行中切轮询率软重训，避免把锁相相位推入坏窗口；若异常仅提示用户断电重启
+        public bool CheckLockHealthy(int targetHz, int expectedFps, out string note)
         {
-            return EnsureClean8KLock(8000, 0, false, out retrained, out note);
-        }
-
-        public bool EnsureClean8KLock(int targetHz, out bool retrained, out string note)
-        {
-            return EnsureClean8KLock(targetHz, 0, false, out retrained, out note);
-        }
-
-        public bool EnsureClean8KLock(int targetHz, int expectedFps, bool forceRetrain, out bool retrained, out string note)
-        {
-            retrained = false;
             note = "";
             if (targetHz <= 0) targetHz = 8000;
             int checkFps = (expectedFps > targetHz) ? expectedFps : targetHz;
@@ -765,43 +702,14 @@ namespace ViperConfig4
                 note = "读取锁相状态失败";
                 return false;
             }
-            bool alreadyLocked = IsLockHealthy(checkFps, b40, b41, b46, b657, b653);
-            ErrorReporter.Log("INFO", string.Format("LockCheck pre(hz={0}, fps={1}, force={2}): b24:40={3:X2} 41={4:X2} 46={5:X2} b6:57={6:X2} 53={7:X2} healthy={8}",
-                targetHz, checkFps, forceRetrain, b40, b41, b46, b657, b653, alreadyLocked));
+            bool healthy = IsLockHealthy(checkFps, b40, b41, b46, b657, b653);
+            ErrorReporter.Log("INFO", string.Format("LockCheck(hz={0}, fps={1}): b24:40={2:X2} 41={3:X2} 46={4:X2} b6:57={5:X2} 53={6:X2} healthy={7}",
+                targetHz, checkFps, b40, b41, b46, b657, b653, healthy));
+            if (healthy) return true;
 
-            if (alreadyLocked && !forceRetrain)
-            {
-                return true; // 锁相完好且无需强制重训，绝不触碰轮询率
-            }
-
-            // 触发原厂 Mode 重训：中间档仅切运行态 (selector=0) 不写 Flash，最后切回目标档保持持久态
-            int tmpHz = (targetHz == 8000) ? 4000 : ((targetHz == 4000) ? 8000 : 4000);
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                SetPollingRateLiveOnly(tmpHz);
-                Thread.Sleep(200);
-                SetPollingRate(targetHz);
-                Thread.Sleep(260);
-
-                if (SpiRead(24, 0x40, out b40) && SpiRead(24, 0x41, out b41) && SpiRead(24, 0x46, out b46) &&
-                    SpiRead(6, 0x57, out b657) && SpiRead(6, 0x53, out b653))
-                {
-                    bool okNow = IsLockHealthy(checkFps, b40, b41, b46, b657, b653);
-                    ErrorReporter.Log("INFO", string.Format("LockCheck post#{0}(hz={1}, fps={2}): b24:40={3:X2} 41={4:X2} 46={5:X2} b6:57={6:X2} 53={7:X2} healthy={8}",
-                        attempt + 1, targetHz, checkFps, b40, b41, b46, b657, b653, okNow));
-                    if (okNow)
-                    {
-                        retrained = true;
-                        note = "已自动校准锁相";
-                        return true;
-                    }
-                }
-            }
-
-            if (ActivePid == 0x00E5)
-                note = "USB 有线固件跳过软重训，脱离异步模式请拔插一次 USB 线（无线模式全自动免重启）";
-            else
-                note = "自动重训超时，请开关一次鼠标底部电源恢复锁相";
+            note = (ActivePid == 0x00E5)
+                ? "检测到锁相未对齐，请拔插一次 USB 线以恢复原厂最佳锁相"
+                : "检测到锁相未对齐，请开关一次鼠标底部电源（断电 5 秒重启）以恢复原厂最佳锁相";
             return false;
         }
 
@@ -842,19 +750,18 @@ namespace ViperConfig4
             bool ok = true;
             if (persistSupported)
             {
-                // 完整保留用户当前的直线修正、16K、帧同步开关、锁定回报率和独立传感器 FPS 状态，仅更新死区/落地平滑/静置降档！
+                // 完整保留用户当前的直线修正、16K、帧同步开关和独立传感器 FPS 状态，仅更新死区/落地平滑/静置降档！
                 bool pAct; byte pf, pdz, pla, plb, pfps;
-                bool keepAngle = false, keepOc16k = false, keepFsOff = false, keepLockRate = false;
+                bool keepAngle = false, keepOc16k = false, keepFsOff = false;
                 byte keepFps = 0;
                 if (ReadPersistentSensor(out pAct, out pf, out pdz, out pla, out plb, out pfps) && pAct)
                 {
-                    keepAngle    = (pf & 0x02) != 0;
-                    keepOc16k    = (pf & 0x08) != 0;
-                    keepFsOff    = (pf & 0x10) != 0;
-                    keepLockRate = (pf & 0x20) != 0;
-                    keepFps      = pfps;
+                    keepAngle = (pf & 0x02) != 0;
+                    keepOc16k = (pf & 0x08) != 0;
+                    keepFsOff = (pf & 0x10) != 0;
+                    keepFps   = pfps;
                 }
-                if (presetIdx == 0 && !keepAngle && !keepOc16k && !keepFsOff && !keepLockRate && keepFps == 0)
+                if (presetIdx == 0 && !keepAngle && !keepOc16k && !keepFsOff && keepFps == 0)
                 {
                     // 所有附加项均为原厂默认时，直接清空持久化槽还原纯原厂状态并同步当前寄存器
                     ok &= ClearPersistentSensor();
@@ -866,7 +773,7 @@ namespace ViperConfig4
                 }
                 else
                 {
-                    ok &= WritePersistentSensor(true, keepAngle, downshift, targetDz, landA, landB, keepOc16k, keepFsOff, keepFps, keepLockRate);
+                    ok &= WritePersistentSensor(true, keepAngle, downshift, targetDz, landA, landB, keepOc16k, keepFsOff, keepFps);
                 }
             }
             else
@@ -896,28 +803,28 @@ namespace ViperConfig4
 
             if (frameSyncOn)
             {
-                // 先把 frameSyncOff 清零落盘，再按当前轮询率软重训锁相
+                // 把 frameSyncOff 清零落盘；不在运行中强行切档重训，若当前未锁相则提示用户断电重启恢复原厂锁相
                 if (cur.PersistSupported)
-                    ok &= WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, oc16k, false, cur.PersistFpsOverride, cur.PersistLockPollingRate);
-                bool retrained; string note;
-                if (!EnsureClean8KLock(effectiveHz, out retrained, out note))
-                {
-                    detail = note;
-                    return false;
-                }
-                if (effectiveHz >= 8000)
+                    ok &= WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, oc16k, false, cur.PersistFpsOverride);
+                string lockNote;
+                bool lockedNow = CheckLockHealthy(effectiveHz, oc16k ? 16000 : effectiveHz, out lockNote);
+                if (lockedNow && effectiveHz >= 8000)
                     ok &= SpiWriteVerified(24, 0x41, oc16k ? (byte)0x10 : (byte)0x11);
                 string tail = isV7 ? (zh ? "（已写入板载，重启有效）" : " (saved to Flash — persists reboot)")
                                    : (zh ? "（当前 v1.06 仅本次有效，刷入 v1.07.00 可重启保持）" : " (live only on v1.06; update to v1.07.00 to persist)");
-                if (oc16k)
-                    detail = (retrained ? note + "，" : "") + (zh ? "帧同步已开 · 16K 高频已开启" : "Frame Sync ON · 16K Active") + tail;
+                if (!lockedNow)
+                {
+                    detail = (zh ? "帧同步设置已写入板载；" : "Frame Sync saved to Flash; ") + lockNote;
+                }
+                else if (oc16k)
+                    detail = (zh ? "帧同步已开 · 16K 高频已开启" : "Frame Sync ON · 16K Active") + tail;
                 else
-                    detail = (retrained ? note + "，" : "") + (zh ? "帧同步已开启（8K 锁相）" : "Frame Sync ON (8K Lock)") + tail;
+                    detail = (zh ? "帧同步已开启（8K 锁相）" : "Frame Sync ON (8K Lock)") + tail;
             }
             else
             {
                 if (cur.PersistSupported)
-                    ok &= WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, false, true, cur.PersistFpsOverride, cur.PersistLockPollingRate);
+                    ok &= WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, false, true, cur.PersistFpsOverride);
                 ok &= SpiWriteVerified(24, 0x40, 0x00);
                 ok &= SpiWriteVerified(24, 0x41, 0x11);
                 ok &= SpiWriteVerified(24, 0x46, 0x00);
@@ -1001,23 +908,10 @@ namespace ViperConfig4
                 bool sensDiff = cs.DisableRest != ts.DisableRest || cs.AngleSnapping != ts.AngleSnapping ||
                                 cs.CpiDownshift != ts.CpiDownshift || cs.DeadzoneRaw != ts.DeadzoneRaw ||
                                 cs.Reg12_4D != ts.Reg12_4D || cs.Reg24_54 != ts.Reg24_54 ||
-                                cs.PersistActive != ts.PersistActive || cs.PersistFpsOverride != ts.PersistFpsOverride ||
-                                cs.PersistLockPollingRate != ts.PersistLockPollingRate || syncDiff;
+                                cs.PersistActive != ts.PersistActive || cs.PersistFpsOverride != ts.PersistFpsOverride || syncDiff;
                 if (sensDiff)
                 {
                     bool ok = true;
-                    // 若目标为锁相态而当前为异步态，先清除 Flash 里的 frameSyncOff 再按目标轮询率软重训锁相
-                    int tgtHz = target.PollingRateHz > 0 ? target.PollingRateHz : (cur.PollingRateHz > 0 ? cur.PollingRateHz : 8000);
-                    if (ts.Reg24_40 == 0x41 && cs.Reg24_40 != 0x41)
-                    {
-                        if (cs.PersistSupported && cs.PersistFrameSyncOff)
-                        {
-                            WritePersistentSensor(cs.DisableRest, cs.AngleSnapping == 1, cs.CpiDownshift,
-                                (byte)cs.DeadzoneRaw, cs.Reg12_4D, cs.Reg24_54, false, false, ts.PersistFpsOverride, ts.PersistLockPollingRate);
-                        }
-                        bool dummyRet; string dummyNote;
-                        ok &= EnsureClean8KLock(tgtHz, out dummyRet, out dummyNote);
-                    }
                     if (cs.PersistSupported)
                     {
                         if (!ts.PersistActive)
@@ -1027,7 +921,7 @@ namespace ViperConfig4
                         else
                         {
                             ok &= WritePersistentSensor(ts.DisableRest, ts.AngleSnapping == 1, ts.CpiDownshift,
-                                (byte)ts.DeadzoneRaw, ts.Reg12_4D, ts.Reg24_54, ts.Is16KActive, !ts.FrameSyncEnabled, ts.PersistFpsOverride, ts.PersistLockPollingRate);
+                                (byte)ts.DeadzoneRaw, ts.Reg12_4D, ts.Reg24_54, ts.Is16KActive, !ts.FrameSyncEnabled, ts.PersistFpsOverride);
                         }
                     }
                     if (!cs.PersistSupported || !ts.PersistActive)
@@ -1316,28 +1210,6 @@ namespace ViperConfig4
         }
 
         // === 原生写入 API（全部读回验证） ===
-        // 仅切换运行态轮询率 (selector=0)，不写板载 Flash；附带运行态读回校验，若未生效则自动回退至 SetPollingRate
-        public bool SetPollingRateLiveOnly(int hz)
-        {
-            byte code = HzToCode(hz);
-            if (code == 0) return false;
-            byte[] o; int st;
-            ErrorReporter.Log("INFO", string.Format("SetPollingRateLiveOnly({0} Hz, code={1}, PID=0x{2:X4})", hz, code, ActivePid));
-            Exchange(MOUSE_TX, 0, 0x40, new byte[] { 0, code }, 2, out o, out st);
-            byte liveCode = 0;
-            for (int i = 0; i < 5; i++)
-            {
-                Thread.Sleep(80);
-                if (Exchange(MOUSE_TX, 0, 0xC0, new byte[] { 0, 0 }, 2, out o, out st) && o != null && o.Length >= 2)
-                {
-                    liveCode = o[1];
-                    if (liveCode == code) return true;
-                }
-            }
-            ErrorReporter.Log("WARN", string.Format("SetPollingRateLiveOnly verify mismatch (live={0}, target={1}), falling back to SetPollingRate", liveCode, code));
-            return SetPollingRate(hz);
-        }
-
         public bool SetPollingRate(int hz)
         {
             byte code = HzToCode(hz);

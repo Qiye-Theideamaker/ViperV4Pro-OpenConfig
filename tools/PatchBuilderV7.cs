@@ -66,21 +66,14 @@ class PatchBuilderV7
     const uint ADDR_SENSOR_SLEEP  = 0x08079C3C;
     const uint ADDR_SENSOR_READ   = 0x08079D0C;
     const uint ADDR_FLASH_SAVE    = 0x08055F24;
-    const uint ADDR_MEMCPY        = 0x080CE3A0;
-    const uint ADDR_RV_MEMCPY_CALL = 0x0807281C; // ARM 启动加载 RISC-V 镜像时的 bl memcpy(0x84064000, 0x080CF560, 0x6F90)
     const uint ADDR_HANDLE_PTR    = 0x0400AA9C;
     const uint ADDR_PERSIST_SLOT  = 0x04008BE4; // Block_A102 + 0x34 (零引用，CRC16 保护)
 
-    // RISC-V 协处理器 (hid_express) 锁回报率补丁 + SPI DMA 防撕裂补丁坐标 (v1.11.00)
+    // RISC-V 协处理器 (hid_express) SPI DMA 防撕裂原地补丁坐标 (v1.11.00, 0 额外挂钩, 0 payload 占用)
     const uint RV_FLASH_BASE      = 0x080CF560;
     const uint RV_RAM_BASE        = 0x84064000;
-    const uint RV_HOOK_VA         = 0x84067D32; // 原: c.bnez a5, +6; c.lw a5, 0xc(s0); c.beqz a5, +0x16 (6 字节)
-    const uint RV_DMA_READ_VA     = 0x84069AC4; // 原: 4 次独立 lbu 读 0x0400E2A4..A7 (36 字节)，改为 32-bit lw 双读一致防撕裂
-    const uint RV_PATCH_DST       = 0x8406B730; // .bss 末尾 (0x8406B72C) 与主栈底 (0x8406B800) 之间 208B 零引用空隙
-    // RISC-V 本地状态区 (远离主栈底 0x8406B800 达 76-84 字节，热路径零跨总线访问 ARM SRAM):
-    //   0x8406B7AC (+0x7C): rv_lock_rate_en (ARM 同步写入 0/1)
-    //   0x8406B7B0 (+0x80): last_move_us
-    //   0x8406B7B4 (+0x84): hold_active
+    const uint RV_DMA_PATCH_VA    = 0x84069A9E; // 原地 74B (0x84069A9E..0x84069AE7): 先等 SPIM0 0x421F0034 IDLE (超时返 -8), 再读 status/chk 与单次 32-bit c.lw dx/dy
+    const uint RV_DMA_BGEU_VA     = 0x84069B06; // 原: bgeu t1, a4, 0x84069AB4 -> 更新指向新 chk_b7 地址 0x84069ACA (4B)
 
     static int Main(string[] args)
     {
@@ -133,9 +126,8 @@ class PatchBuilderV7
 
                 uint applyAndSleepRt;
                 uint[] modeDispatchRts;
-                uint rvStageHookRt;
-                byte[] payload = AssemblePayload(PAYLOAD_RT_ADDR, out applyAndSleepRt, out modeDispatchRts, out rvStageHookRt);
-                Console.WriteLine("Assembled v1.11.00 payload: {0} bytes (0x{0:X}), mode_hook_and_sleep @ 0x{1:X8}, rv_stage @ 0x{2:X8}", payload.Length, applyAndSleepRt, rvStageHookRt);
+                byte[] payload = AssemblePayload(PAYLOAD_RT_ADDR, out applyAndSleepRt, out modeDispatchRts);
+                Console.WriteLine("Assembled v1.11.00 payload: {0} bytes (0x{0:X}), mode_hook_and_sleep @ 0x{1:X8}", payload.Length, applyAndSleepRt);
                 if ((payload.Length & 3) != 0) throw new Exception("Payload must be 4-byte aligned");
 
                 // 1. cmd 0x86 TBH -> 0x0094 (cmd 0x8e slot)
@@ -175,40 +167,24 @@ class PatchBuilderV7
                     Array.Copy(newBl, 0, suit2, off, 4);
                 }
 
-                // 3c. 挂钩 ARM 加载 RISC-V 镜像的 bl memcpy (0x0807281C)，拷贝后同步装载 RV32I 锁回报率补丁到 0x8406B730
+                // 3c. 原地替换 RISC-V 0x84069A9E..0x84069AE7 (74 字节) + 更新 0x84069B06 回跳 (4 字节):
+                //     在首次读 0x0400E2A0 前等待 SPIM0 0x421F0034 bit0 == 0 (超时跳 0x84069B48 返 -8 丢弃本拍)，
+                //     随后同包读取 status(+2)、chk(+3)==0xB7，并用单次 32-bit 对齐 c.lw 原子读 dx/dy，根治任何相位下的撕裂瞬移
                 {
-                    int off = (int)(ADDR_RV_MEMCPY_CALL - FLASH_BASE);
-                    bool isBl;
-                    uint origTgt = DecodeBranch32(ADDR_RV_MEMCPY_CALL, BitConverter.ToUInt16(suit2, off), BitConverter.ToUInt16(suit2, off + 2), out isBl);
-                    if (!isBl || origTgt != ADDR_MEMCPY)
-                        throw new Exception(string.Format("Expected bl memcpy (0x{0:X8}) at 0x{1:X8}, got 0x{2:X8}", ADDR_MEMCPY, ADDR_RV_MEMCPY_CALL, origTgt));
-                    byte[] newBl = EncodeBL(ADDR_RV_MEMCPY_CALL, rvStageHookRt);
-                    Array.Copy(newBl, 0, suit2, off, 4);
-                }
-
-                // 3d. 在 RISC-V 镜像 0x84067D32 (Flash 0x080D3292) 写入 jal zero, 0x8406B730 + c.nop (6 字节)
-                {
-                    int rvHookOff = (int)((RV_FLASH_BASE + (RV_HOOK_VA - RV_RAM_BASE)) - FLASH_BASE);
-                    if (BitConverter.ToUInt16(suit2, rvHookOff) != 0xE399 ||
-                        BitConverter.ToUInt16(suit2, rvHookOff + 2) != 0x445C ||
-                        BitConverter.ToUInt16(suit2, rvHookOff + 4) != 0xCB99)
-                        throw new Exception("Unexpected original RISC-V bytes at 0x84067D32");
-                    uint jalInsn = EncodeRvJ(0, (int)(RV_PATCH_DST - RV_HOOK_VA)); // jal zero, 0x8406B730
-                    Array.Copy(BitConverter.GetBytes(jalInsn), 0, suit2, rvHookOff, 4);
-                    suit2[rvHookOff + 4] = 0x01; // c.nop
-                    suit2[rvHookOff + 5] = 0x00;
-                }
-
-                // 3e. 原地替换 RISC-V 0x84069AC4..0x84069AE7 (36 字节): 32-bit 对齐 lw 双读一致校验，根治 SPI DMA 16-bit 字节撕裂
-                {
-                    int dmaOff = (int)((RV_FLASH_BASE + (RV_DMA_READ_VA - RV_RAM_BASE)) - FLASH_BASE);
-                    if (BitConverter.ToUInt32(suit2, dmaOff) != 0x0047C303u ||
-                        BitConverter.ToUInt32(suit2, dmaOff + 4) != 0x0057C703u ||
-                        BitConverter.ToUInt32(suit2, dmaOff + 32) != 0x00F59023u)
-                        throw new Exception("Unexpected original RISC-V bytes at 0x84069AC4");
+                    int dmaOff = (int)((RV_FLASH_BASE + (RV_DMA_PATCH_VA - RV_RAM_BASE)) - FLASH_BASE);
+                    if (BitConverter.ToUInt32(suit2, dmaOff) != 0x0027C703u ||
+                        BitConverter.ToUInt32(suit2, dmaOff + 38) != 0x0047C303u ||
+                        BitConverter.ToUInt32(suit2, dmaOff + 70) != 0x00F59023u)
+                        throw new Exception("Unexpected original RISC-V bytes at 0x84069A9E");
                     byte[] antiTear = BuildRvAntiTearDmaReadPatch();
-                    if (antiTear.Length != 36) throw new Exception("Anti-tear patch must be 36 bytes");
-                    Array.Copy(antiTear, 0, suit2, dmaOff, 36);
+                    if (antiTear.Length != 74) throw new Exception("Anti-tear patch must be 74 bytes");
+                    Array.Copy(antiTear, 0, suit2, dmaOff, 74);
+
+                    int bgeuOff = (int)((RV_FLASH_BASE + (RV_DMA_BGEU_VA - RV_RAM_BASE)) - FLASH_BASE);
+                    if (BitConverter.ToUInt32(suit2, bgeuOff) != 0xFAE377E3u)
+                        throw new Exception("Unexpected original RISC-V bgeu at 0x84069B06");
+                    uint bgeuNew = EncodeRvB(7, 6, 14, unchecked((int)(0x84069ACAu - RV_DMA_BGEU_VA))); // bgeu t1, a4, 0x84069ACA
+                    Array.Copy(BitConverter.GetBytes(bgeuNew), 0, suit2, bgeuOff, 4);
                 }
 
                 // 4. 固件版本 -> 1.11.00 (0x01, 0x0B, 0x00)
@@ -235,7 +211,7 @@ class PatchBuilderV7
                 File.WriteAllBytes(patchedSuit2, suit2);
 
                 // 6. 静态反汇编全面验证
-                VerifyPatchedSuit2(suit2, payload.Length, applyAndSleepRt, modeDispatchRts, rvStageHookRt);
+                VerifyPatchedSuit2(suit2, payload.Length, applyAndSleepRt, modeDispatchRts);
 
                 // 7. 打包 1.11.00 更新器与 1.11.01 回滚包
                 BuildResources(stockRes, patchedSuit2, patchedRes, "1.11.00");
@@ -319,15 +295,14 @@ class PatchBuilderV7
             "  \"releases\": [\n" +
             "    {\n" +
             "      \"version\": \"1.11.00\",\n" +
-            "      \"title\": \"v1.11.00 Livehook 锁回报率修复版（根治 SPI DMA 字节撕裂 + 本地缓存零跨总线）\",\n" +
+            "      \"title\": \"v1.11.00 Livehook 精简防撕裂版（SPIM0 硬件防撕裂 + 全部 v1.09 安全防呆）\",\n" +
             "      \"date\": \"2026-12-21\",\n" +
             "      \"type\": \"custom\",\n" +
             "      \"file\": \"ViperV4Pro_00E600E5_FirmwareUpdater_v1.11.00_livehook_persist.exe\",\n" +
             "      \"sha256\": \"" + lhSha + "\",\n" +
             "      \"notes\": [\n" +
-            "        \"【严重修复】原地替换 RISC-V 0x84069AC4 SPI DMA 读取为 32-bit 对齐 lw 双读一致校验，根治无线 8K 过零轴 ±255/-256 字节撕裂瞬移。\",\n" +
-            "        \"【架构优化】锁回报率补丁改由 ARM 同步开关至 RISC-V 本地 SRAM (0x8406B7AC)，热路径彻底零跨总线访问、关闭时零写内存直通、状态区远离主栈底。\",\n" +
-            "        \"【核心安全】完整保留 v1.09.00 全部硬件防呆（FPS >= USB Hz 严禁倒挂、8K→2K/4K 精确校验、不挂钩 Mode E 充电态）。\"\n" +
+            "        \"【常驻防瞬移】原地改造 RISC-V 0x84069A9E 传感器读取（0 额外挂钩、0 payload 占用）：首次读 0x0400E2A0 前等待 SPIM0 硬件完成标志 (0x421F0034 bit0 == 0，超时返 -8 丢弃本拍)，再用单次 32-bit 对齐 c.lw 读 dx/dy，任何相位、有线/无线、1K–16K 下均杜绝字节撕裂瞬移。\",\n" +
+            "        \"【极致精简】完整保留 v1.09.00 全部持久化与硬件防呆（FPS >= USB Hz 严禁倒挂、不挂钩 Mode E 充电态），RISC-V 发包热路径 100% 纯原厂零额外开销。\"\n" +
             "      ]\n" +
             "    }\n" +
             "  ],\n" +
@@ -356,7 +331,7 @@ class PatchBuilderV7
         if (BitConverter.ToUInt16(s2, CMD86_TBH_OFF) != 0x001C) throw new Exception("Bad cmd 0x86 TBH");
     }
 
-    static byte[] AssemblePayload(uint baseAddr, out uint modeHookRtAddr, out uint[] modeDispatchRts, out uint rvStageHookRt)
+    static byte[] AssemblePayload(uint baseAddr, out uint modeHookRtAddr, out uint[] modeDispatchRts)
     {
         var code = new List<byte>();
         var labels = new Dictionary<string, int>();
@@ -449,7 +424,6 @@ class PatchBuilderV7
         emit16(0x702B); // strb r3, [r5, #0] (magic = 0)
         emit16(0x2002); // movs r0, #2 (Block_A102)
         emitBL(ADDR_FLASH_SAVE);
-        blLocal("sync_rv_lock_flag"); // 同步清零 RISC-V 本地 SRAM 开关与 hold_active
         emit16(0x23AA); // movs r3, #0xAA
         emit16(0x7223); // strb r3, [r4, #8]
         emit16(0xBD70); // pop {r4, r5, r6, pc}
@@ -637,7 +611,6 @@ class PatchBuilderV7
         emit16(0x4620); emit16(0x217F); emit16(0x2200); emitBL(ADDR_SENSOR_WRITE);
 
         label("apc_done");
-        blLocal("sync_rv_lock_flag"); // 每次 Mode 切换或持久化写入后同步刷新 RISC-V 本地开关缓存 (0x8406B7AC)
         emit16(0xB001); // add sp, #4
         emit16(0xBDF0); // pop {r4, r5, r6, r7, pc}
 
@@ -684,66 +657,10 @@ class PatchBuilderV7
         label("dsp_t4");
         emitBW(ADDR_MODE_E_LP);
 
-        // ============================================================
-        // 函数 5: sync_rv_lock_flag (ARM 叶子子程序: 读取 Block_A102+0x34 同步写入 RISC-V 本地 SRAM 0x8406B7AC)
-        // 仅修改 r0..r3 (caller-saved)，关闭时同步清零 hold_active (0x8406B7B4)
-        // ============================================================
-        label("sync_rv_lock_flag");
-        br16("ldr_r1_pool", "pool_persist_slot"); // r1 = 0x04008BE4
-        br16("ldr_r3_pool", "pool_rv_patch_dst"); // r3 = 0x8406B730
-        emit16(0x337C); // adds r3, #0x7C -> 0x8406B7AC (&rv_lock_rate_en)
-        emit16(0x2200); // movs r2, #0
-        emit16(0x7808); // ldrb r0, [r1, #0] (magic)
-        emit16(0x28A5); // cmp r0, #0xA5
-        br16("bne", "sync_rv_store");
-        emit16(0x7848); // ldrb r0, [r1, #1] (flags)
-        emit16(0x2120); // movs r1, #0x20 (bit5)
-        emit16(0x4208); // tst r0, r1
-        br16("beq", "sync_rv_store");
-        emit16(0x2201); // movs r2, #1
-        label("sync_rv_store");
-        emit16(0x601A); // str r2, [r3, #0]  (0x8406B7AC = rv_lock_rate_en)
-        emit16(0x2A00); // cmp r2, #0
-        br16("bne", "sync_rv_ret");
-        emit16(0x609A); // str r2, [r3, #8]  (关闭时清零 0x8406B7B4 hold_active = 0)
-        label("sync_rv_ret");
-        emit16(0x4770); // bx lr
-
-        // ============================================================
-        // 函数 6: rv_copy_and_stage_patch (ARM 启动加载 RISC-V 时在 0x0807281C 调用)
-        // 先完成原厂 memcpy(0x84064000, 0x080CF560, 0x6F90)，再将 112B RV32I 补丁拷至 0x8406B730 并初始化本地状态区
-        // ============================================================
-        label("rv_copy_and_stage_patch");
-        emit16(0xB510); // push {r4, lr}
-        emitBL(ADDR_MEMCPY); // 原厂 memcpy(r0, r1, r2)
-        br16("ldr_r0_pool", "pool_rv_patch_dst");
-        br16("ldr_r1_pool", "pool_rv_patch_src");
-        emit16(0x2270); // movs r2, #112 (28 条 RV32I 指令 = 112 字节)
-        emitBL(ADDR_MEMCPY);
-        br16("ldr_r3_pool", "pool_rv_patch_dst");
-        emit16(0x3380); // adds r3, #0x80 -> 0x8406B7B0 (last_move_us)
-        emit16(0x2200); // movs r2, #0
-        emit16(0x601A); // str r2, [r3, #0]  (last_move_us = 0)
-        emit16(0x605A); // str r2, [r3, #4]  (hold_active = 0)
-        blLocal("sync_rv_lock_flag"); // 初始化 0x8406B7AC (rv_lock_rate_en)
-        emit16(0xBD10); // pop {r4, pc}
-
-        // Literal pool (4-byte aligned)
+        // Literal pool (4-byte aligned, 仅 8 字节)
         if ((code.Count & 3) != 0) emit16(0xBF00);
         label("pool_handle_ptr");   code.AddRange(BitConverter.GetBytes(ADDR_HANDLE_PTR));
         label("pool_persist_slot"); code.AddRange(BitConverter.GetBytes(ADDR_PERSIST_SLOT));
-        label("pool_rv_patch_dst"); code.AddRange(BitConverter.GetBytes(RV_PATCH_DST));
-        label("pool_rv_patch_src");
-        int rvSrcPoolOff = code.Count;
-        code.AddRange(BitConverter.GetBytes((uint)0)); // 稍后回填 rv_lock_patch_blob 运行地址
-
-        // 内嵌 112 字节 RV32I 锁回报率补丁二进制 (装载至 RISC-V 0x8406B730，热路径零跨总线)
-        uint rvBlobRtAddr = baseAddr + (uint)code.Count;
-        byte[] rvBlob = BuildRvLockPollingPatch(RV_PATCH_DST);
-        if (rvBlob.Length != 112) throw new Exception("Unexpected RV patch blob length: " + rvBlob.Length);
-        code.AddRange(rvBlob);
-        byte[] rvSrcBytes = BitConverter.GetBytes(rvBlobRtAddr);
-        for (int k = 0; k < 4; k++) code[rvSrcPoolOff + k] = rvSrcBytes[k];
 
         // 回填所有标签
         foreach (var f in fixups)
@@ -758,12 +675,12 @@ class PatchBuilderV7
                 continue;
             }
             ushort hw;
-            if (kind == "ldr_r0_pool" || kind == "ldr_r1_pool" || kind == "ldr_r3_pool" || kind == "ldr_r5_pool")
+            if (kind == "ldr_r3_pool" || kind == "ldr_r5_pool")
             {
                 int pcAligned = (off + 4) & ~3;
                 int diff = target - pcAligned;
                 if (diff < 0 || (diff & 3) != 0 || diff > 1020) throw new Exception("pool out of range: " + diff);
-                int rt = (kind == "ldr_r0_pool") ? 0 : (kind == "ldr_r1_pool") ? 1 : (kind == "ldr_r3_pool") ? 3 : 5;
+                int rt = (kind == "ldr_r3_pool") ? 3 : 5;
                 hw = (ushort)(0x4800 | (rt << 8) | (diff >> 2));
             }
             else if (kind == "b")
@@ -786,21 +703,14 @@ class PatchBuilderV7
         modeHookRtAddr = baseAddr + (uint)labels["mode_hook_and_sleep"];
         modeDispatchRts = new uint[5];
         for (int mi = 0; mi < 5; mi++) modeDispatchRts[mi] = baseAddr + (uint)labels["hook_mode_" + mi];
-        rvStageHookRt = baseAddr + (uint)labels["rv_copy_and_stage_patch"];
         return code.ToArray();
     }
 
     // ============================================================
-    // RV32I 编码器与 RISC-V 锁回报率补丁 (装载至 0x8406B730, 116 字节)
-    // 入口: s0(x8)=rep, s1(x9)=0x8406B0AC(&g_has_data), a5(x15)=rep->dx
-    // 行为:
-    //   1) 若 dx!=0 || dy!=0: 刷新 last_move_us(0x8406B7F8)=now_us(0x8406B098), hold_active(0x8406B7FC)=1, 跳回 0x84067D38
-    //   2) 若 dx==0 && dy==0:
-    //      - 查 magic(0x04008BE4)==0xA5 且 (flags(0x04008BE5) & 0x20)!=0; 否则 100% 跳回原厂 0x84067D4C
-    //      - 若 hold_active!=0 且 (now_us - last_move_us) < 0xF000 (61.44ms): 置 *g_has_data=1, 跳 0x84067D60 发零位移包
-    //      - 否则清 hold_active=0 并跳回原厂 0x84067D4C (静止不发空包、正常休眠)
+    // 最小 RV32IMC 编码器 + 原地 SPIM0 完成标志等待与 32-bit 原子读补丁 (0x84069A9E..0x84069AE7, 74 字节)
     // ============================================================
     static uint EncodeRvLui(int rd, uint upper20) { return (upper20 & 0xFFFFF000u) | ((uint)(rd & 31) << 7) | 0x37u; }
+    static uint EncodeRvAuipc(int rd, uint upper20) { return (upper20 & 0xFFFFF000u) | ((uint)(rd & 31) << 7) | 0x17u; }
     static uint EncodeRvI(uint op, int rd, int f3, int rs1, int imm12)
     {
         return (((uint)imm12 & 0xFFFu) << 20) | ((uint)(rs1 & 31) << 15) | ((uint)(f3 & 7) << 12) | ((uint)(rd & 31) << 7) | (op & 0x7Fu);
@@ -810,10 +720,6 @@ class PatchBuilderV7
         uint u = (uint)imm12 & 0xFFFu;
         return ((u >> 5) << 25) | ((uint)(rs2 & 31) << 20) | ((uint)(rs1 & 31) << 15) | ((uint)(f3 & 7) << 12) | ((u & 0x1Fu) << 7) | 0x23u;
     }
-    static uint EncodeRvR(int f7, int rs2, int rs1, int f3, int rd)
-    {
-        return ((uint)(f7 & 0x7F) << 25) | ((uint)(rs2 & 31) << 20) | ((uint)(rs1 & 31) << 15) | ((uint)(f3 & 7) << 12) | ((uint)(rd & 31) << 7) | 0x33u;
-    }
     static uint EncodeRvB(int f3, int rs1, int rs2, int off)
     {
         if ((off & 1) != 0 || off < -4096 || off > 4094) throw new Exception("RV B-type out of range: " + off);
@@ -821,97 +727,66 @@ class PatchBuilderV7
         return (((u >> 12) & 1u) << 31) | (((u >> 5) & 0x3Fu) << 25) | ((uint)(rs2 & 31) << 20) |
                ((uint)(rs1 & 31) << 15) | ((uint)(f3 & 7) << 12) | (((u >> 1) & 0xFu) << 8) | (((u >> 11) & 1u) << 7) | 0x63u;
     }
-    static uint EncodeRvJ(int rd, int off)
+    static ushort EncodeRvCJ(int off)
     {
-        if ((off & 1) != 0 || off < -1048576 || off > 1048574) throw new Exception("RV J-type out of range: " + off);
+        if ((off & 1) != 0 || off < -2048 || off > 2046) throw new Exception("RV C.J out of range: " + off);
         uint u = (uint)off;
-        return (((u >> 20) & 1u) << 31) | (((u >> 1) & 0x3FFu) << 21) | (((u >> 11) & 1u) << 20) |
-               (((u >> 12) & 0xFFu) << 12) | ((uint)(rd & 31) << 7) | 0x6Fu;
+        return (ushort)((5u << 13) | (((u >> 11) & 1u) << 12) | (((u >> 4) & 1u) << 11) | (((u >> 8) & 3u) << 9) |
+                        (((u >> 10) & 1u) << 8) | (((u >> 6) & 1u) << 7) | (((u >> 7) & 1u) << 6) |
+                        (((u >> 1) & 7u) << 3) | (((u >> 5) & 1u) << 2) | 1u);
+    }
+    static ushort EncodeRvCBeqz(int rs1Prime, int off)
+    {
+        if ((off & 1) != 0 || off < -256 || off > 254) throw new Exception("RV C.BEQZ out of range: " + off);
+        uint u = (uint)off;
+        return (ushort)((6u << 13) | (((u >> 8) & 1u) << 12) | (((u >> 3) & 3u) << 10) | ((uint)(rs1Prime & 7) << 7) |
+                        (((u >> 6) & 3u) << 5) | (((u >> 1) & 3u) << 3) | (((u >> 5) & 1u) << 2) | 1u);
     }
 
-    // ============================================================
-    // RV32IMC 原地防撕裂补丁 (0x84069AC4..0x84069AE7, 36 字节)
-    // 原厂用 4 次独立 lbu 读 0x0400E2A4..A7，在 DMA 并发写入时会产生 16-bit 高低字节撕裂 (±255/-256 跳动)。
-    // 改为单次 32-bit 对齐 lw 读取 (dy<<16)|dx，连续两次一致才采纳（上限 8 次防死锁），跨总线事务从 4 次减为 2 次！
-    // 入口: a0=&out_dx, a1=&out_dy, a2=&out_status, a3=status(必须保留!), a5=0x0400E2A0(4B对齐)
-    // 出口: *a0=dx, *a1=dy, a0=0, a2/a3 完好 -> 紧接 0x84069AE8: sb a3, 0(a2); ret
-    // ============================================================
+    // 原地替换 0x84069A9E..0x84069AE7 (74 字节，0 额外挂钩、0 payload 占用):
+    //   1) 首次读 0x0400E2A0 前等待 SPIM0_STATUS1 (0x421F0034) bit0 == 0 (IDLE)，超时 (64次≈25-35us) 跳 0x84069B48 返 -8 丢弃本拍
+    //   2) 同包读取 status(+2)、清计数 (0x8406B144)、校验 byte[3]&0xF7==0xB7 (0x84069ACA，同时更新 0x84069B06 回跳至此)
+    //   3) 单次 32-bit 对齐 c.lw a4, 4(a5) 原子读出 [dx_lo, dx_hi, dy_lo, dy_hi] 并写入 *a0/*a1，返回 a0=0
     static byte[] BuildRvAntiTearDmaReadPatch()
     {
         const int X0 = 0, T1 = 6, T2 = 7, A0 = 10, A1 = 11, A4 = 14, A5 = 15;
+        const uint BASE = RV_DMA_PATCH_VA; // 0x84069A9E
         var buf = new List<byte>();
         Action<ushort> add16 = (h) => { buf.Add((byte)(h & 0xFF)); buf.Add((byte)(h >> 8)); };
         Action<uint> add32 = (w) => { buf.AddRange(BitConverter.GetBytes(w)); };
 
-        add16(0x43A1);                          // 0x84069AC4: c.li t2, 8 (重试上限=8)
-        add32(EncodeRvI(0x03, A4, 2, A5, 4));   // 0x84069AC6: lw a4, 4(a5) ([dx_lo, dx_hi, dy_lo, dy_hi])
-        add32(EncodeRvI(0x03, T1, 2, A5, 4));   // 0x84069ACA: lw t1, 4(a5) (二次 32-bit 读校验一致)
-        add16(0x13FD);                          // 0x84069ACE: c.addi t2, -1
-        add32(EncodeRvB(0, A4, T1, 8));         // 0x84069AD0: beq a4, t1, 0x84069AD8
-        add32(EncodeRvB(1, T2, X0, -14));       // 0x84069AD4: bne t2, zero, 0x84069AC6
-        add32(EncodeRvS(1, A0, A4, 0));         // 0x84069AD8: sh a4, 0(a0) (*out_dx)
-        add32(EncodeRvI(0x13, A4, 5, A4, 16));  // 0x84069ADC: srli a4, a4, 16 (dy)
-        add32(EncodeRvS(1, A1, A4, 0));         // 0x84069AE0: sh a4, 0(a1) (*out_dy)
-        add16(0x4501);                          // 0x84069AE4: c.li a0, 0 (返回成功 0)
-        add16(0x0001);                          // 0x84069AE6: c.nop
-        return buf.ToArray();                   // 精确 36 字节
-    }
+        // Part 1: 等待 SPIM0 0x421F0034 bit0 == 0 (IDLE)，超时走 0x84069B48 返回 -8 丢弃本拍
+        add32(EncodeRvLui(T1, 0x421F0000u));                                // 9A9E: lui t1, 0x421F0000
+        add32(EncodeRvI(0x13, T2, 0, X0, 64));                              // 9AA2: addi t2, zero, 64
+        add32(EncodeRvI(0x03, A4, 2, T1, 0x34));                            // 9AA6: lw a4, 0x34(t1) (SPIM0_STATUS1)
+        add16(0x8B05);                                                      // 9AAA: c.andi a4, 1
+        add16(EncodeRvCBeqz(A4 - 8, (int)(0x84069AB6u - 0x84069AACu)));     // 9AAC: c.beqz a4, 0x84069AB6 (IDLE -> 读包)
+        add16(0x13FD);                                                      // 9AAE: c.addi t2, -1
+        add32(EncodeRvB(1, T2, X0, unchecked((int)(0x84069AA6u - 0x84069AB0u)))); // 9AB0: bne t2, zero, 0x84069AA6
+        add16(EncodeRvCJ((int)(0x84069B48u - 0x84069AB4u)));                // 9AB4: c.j 0x84069B48 (超时 -> 返回 -8 丢弃本拍)
 
-    // ============================================================
-    // RV32I 锁回报率补丁 (装载至 0x8406B730, 28 条指令 = 112 字节，热路径 100% 零跨总线访问!)
-    // 入口: s0(x8)=rep, s1(x9)=0x8406B0AC(&g_has_data), a5(x15)=rep->dx
-    // 本地状态 (0x8406B7AC..B7B7, 远离主栈底 0x8406B800 达 76-84 字节):
-    //   0x8406B7AC: rv_lock_rate_en (ARM 同步维护 0/1)
-    //   0x8406B7B0: last_move_us
-    //   0x8406B7B4: hold_active
-    // 行为:
-    //   1) 入口先读本地 SRAM rv_lock_rate_en (0x8406B7AC):
-    //      - 若 == 0 (关闭): 直接判 (dx|dy)!=0 跳 0x84067D38 / 0x84067D4C (零写内存、零读 now_us、零跨总线!)
-    //   2) 若开启 (== 1):
-    //      - 若 dx!=0 || dy!=0: 刷新 last_move_us(0x8406B7B0)=now_us(0x8406B098), hold_active(0x8406B7B4)=1, 跳 0x84067D38
-    //      - 若 dx==0 && dy==0:
-    //        * 若 hold_active!=0 且 (now_us - last_move_us) < 0xF000 (61.44ms): 置 *g_has_data=1, 跳 0x84067D60 发零位移包
-    //        * 否则清 hold_active=0 并跳回原厂 0x84067D4C (静止不发空包、正常休眠)
-    // ============================================================
-    static byte[] BuildRvLockPollingPatch(uint patchBase)
-    {
-        const int X0 = 0, S0 = 8, S1 = 9, A3 = 13, A4 = 14, A5 = 15;
-        var insns = new List<uint>();
-        insns.Add(EncodeRvLui(A4, 0x8406B000u));                                   // 0: lui a4, 0x8406B000
-        insns.Add(EncodeRvI(0x03, A3, 2, A4, 0x7AC));                              // 1: lw a3, 0x7AC(a4) (rv_lock_rate_en)
-        insns.Add(EncodeRvB(1, A3, X0, (8 - 2) * 4));                              // 2: bne a3, zero, lock_on [8]
-        // --- 开关关闭直通路径: 零写内存、零读 now_us、零跨总线 ---
-        insns.Add(EncodeRvI(0x03, A3, 2, S0, 12));                                 // 3: lw a3, 12(s0) (rep->dy)
-        insns.Add(EncodeRvR(0x00, A3, A5, 6, A5));                                 // 4: or a5, a5, a3 (dx | dy)
-        insns.Add(EncodeRvB(0, A5, X0, (7 - 5) * 4));                              // 5: beq a5, zero, to_no_move [7]
-        insns.Add(EncodeRvJ(X0, (int)(0x84067D38u - (patchBase + 6u * 4u))));      // 6: jal zero, 0x84067D38 (HAS_MOVE)
-        insns.Add(EncodeRvJ(X0, (int)(0x84067D4Cu - (patchBase + 7u * 4u))));      // 7 (to_no_move): jal zero, 0x84067D4C
-        // --- 开关开启路径 (lock_on @ [8]) ---
-        insns.Add(EncodeRvI(0x03, A3, 2, S0, 12));                                 // 8: lw a3, 12(s0) (rep->dy)
-        insns.Add(EncodeRvR(0x00, A3, A5, 6, A5));                                 // 9: or a5, a5, a3 (dx | dy)
-        insns.Add(EncodeRvB(0, A5, X0, (16 - 10) * 4));                            // 10: beq a5, zero, check_hold [16]
-        insns.Add(EncodeRvI(0x03, A3, 2, A4, 0x098));                              // 11: lw a3, 0x098(a4) (now_us)
-        insns.Add(EncodeRvS(2, A4, A3, 0x7B0));                                    // 12: sw a3, 0x7B0(a4) (last_move_us)
-        insns.Add(EncodeRvI(0x13, A3, 0, X0, 1));                                  // 13: addi a3, zero, 1
-        insns.Add(EncodeRvS(2, A4, A3, 0x7B4));                                    // 14: sw a3, 0x7B4(a4) (hold_active=1)
-        insns.Add(EncodeRvJ(X0, (int)(0x84067D38u - (patchBase + 15u * 4u))));     // 15: jal zero, 0x84067D38 (HAS_MOVE)
-        insns.Add(EncodeRvI(0x03, A3, 2, A4, 0x7B4));                              // 16 (check_hold): lw a3, 0x7B4(a4)
-        insns.Add(EncodeRvB(0, A3, X0, (7 - 17) * 4));                             // 17: beq a3, zero, to_no_move [7]
-        insns.Add(EncodeRvI(0x03, A3, 2, A4, 0x098));                              // 18: lw a3, 0x098(a4) (now_us)
-        insns.Add(EncodeRvI(0x03, A5, 2, A4, 0x7B0));                              // 19: lw a5, 0x7B0(a4) (last_move_us)
-        insns.Add(EncodeRvR(0x20, A5, A3, 0, A3));                                 // 20: sub a3, a3, a5 (elapsed_us)
-        insns.Add(EncodeRvLui(A5, 0x0000F000u));                                   // 21: lui a5, 0x0000F000 (61,440 us)
-        insns.Add(EncodeRvB(7, A3, A5, (26 - 22) * 4));                            // 22: bgeu a3, a5, expire_hold [26]
-        insns.Add(EncodeRvI(0x13, A5, 0, X0, 1));                                  // 23: addi a5, zero, 1
-        insns.Add(EncodeRvS(2, S1, A5, 0));                                        // 24: sw a5, 0(s1) (*g_has_data = 1)
-        insns.Add(EncodeRvJ(X0, (int)(0x84067D60u - (patchBase + 25u * 4u))));     // 25: jal zero, 0x84067D60 (发零位移包)
-        insns.Add(EncodeRvS(2, A4, X0, 0x7B4));                                    // 26 (expire_hold): sw zero, 0x7B4(a4)
-        insns.Add(EncodeRvJ(X0, (int)(0x84067D4Cu - (patchBase + 27u * 4u))));     // 27: jal zero, 0x84067D4C
+        // Part 2: 原厂 status(+2) 读取与有效位校验 (平移 +24B，c.mv a3,a4 替代 andi 省 2B)
+        add32(EncodeRvI(0x03, A4, 4, A5, 2));                               // 9AB6: lbu a4, 2(a5) (status)
+        add16(0x86BA);                                                      // 9ABA: c.mv a3, a4 (保留 status 给 0x84069AE8)
+        add32(EncodeRvI(0x13, A4, 7, A4, 32));                              // 9ABC: andi a4, a4, 32 (motion valid)
+        add16(EncodeRvCBeqz(A4 - 8, (int)(0x84069AEEu - 0x84069AC0u)));     // 9AC0: c.beqz a4, 0x84069AEE
+        add32(EncodeRvAuipc(A4, 0x00001000u));                              // 9AC2: auipc a4, +0x1000 (0x8406AAC2)
+        add32(EncodeRvS(0, A4, X0, (int)(0x8406B144u - 0x8406AAC2u)));      // 9AC6: sb zero, 1666(a4) (清 0x8406B144)
 
-        var bytes = new byte[insns.Count * 4]; // 28 * 4 = 112 字节
-        for (int i = 0; i < insns.Count; i++)
-            Array.Copy(BitConverter.GetBytes(insns[i]), 0, bytes, i * 4, 4);
-        return bytes;
+        // Part 3: 原厂 byte[3]&0xF7 == 0xB7 校验 (chk_b7 @ 0x84069ACA)
+        add32(EncodeRvI(0x03, A4, 4, A5, 3));                               // 9ACA: lbu a4, 3(a5)
+        add32(EncodeRvI(0x13, T1, 0, X0, 183));                             // 9ACE: addi t1, zero, 183 (0xB7)
+        add32(EncodeRvI(0x13, A4, 7, A4, 247));                             // 9AD2: andi a4, a4, 247 (& 0xF7)
+        add32(EncodeRvB(1, A4, T1, (int)(0x84069B0Au - 0x84069AD6u)));      // 9AD6: bne a4, t1, 0x84069B0A
+
+        // Part 4: 单次 32-bit 对齐读 dx/dy 并返回 0 (紧接原厂 0x84069AE8: sb a3, 0(a2); ret)
+        add16(0x43D8);                                                      // 9ADA: c.lw a4, 4(a5) ([dx_lo,dx_hi,dy_lo,dy_hi])
+        add32(EncodeRvS(1, A0, A4, 0));                                     // 9ADC: sh a4, 0(a0) (*out_dx)
+        add16(0x8341);                                                      // 9AE0: c.srli a4, 16 (dy)
+        add32(EncodeRvS(1, A1, A4, 0));                                     // 9AE2: sh a4, 0(a1) (*out_dy)
+        add16(0x4501);                                                      // 9AE6: c.li a0, 0
+        if (BASE + (uint)buf.Count != 0x84069AE8u) throw new Exception("Anti-tear patch size mismatch: " + buf.Count);
+        return buf.ToArray();                                               // 精确 74 字节
     }
 
     static byte[] EncodeBL(uint pc, uint target)
@@ -946,7 +821,7 @@ class PatchBuilderV7
         return (uint)((int)(pc + 4) + off);
     }
 
-    static void VerifyPatchedSuit2(byte[] s2, int payloadLen, uint modeHookRt, uint[] modeDispatchRts, uint rvStageHookRt)
+    static void VerifyPatchedSuit2(byte[] s2, int payloadLen, uint modeHookRt, uint[] modeDispatchRts)
     {
         Console.WriteLine("=== Static Verification of Suit2_v1.11.00_persist.bin ===");
         foreach (uint callRt in MODE_SLEEP_CALLS)
@@ -958,29 +833,23 @@ class PatchBuilderV7
         }
         Console.WriteLine("  All {0} Mode A..D exit hooks verified -> BL 0x{1:X8} (Mode E untouched)", MODE_SLEEP_CALLS.Length, modeHookRt);
 
-        // 校验 ARM RISC-V 加载挂钩点、RISC-V 0x84067D32 跳板与 0x84069AC4 防撕裂补丁
+        // 校验 RISC-V 0x84069A9E 原地 74B 防撕裂补丁与 0x84069B06 回跳修正
         {
-            int rvCallOff = (int)(ADDR_RV_MEMCPY_CALL - FLASH_BASE);
-            bool isBl;
-            uint tgt = DecodeBranch32(ADDR_RV_MEMCPY_CALL, BitConverter.ToUInt16(s2, rvCallOff), BitConverter.ToUInt16(s2, rvCallOff + 2), out isBl);
-            if (!isBl || tgt != rvStageHookRt) throw new Exception("RV memcpy hook verify fail");
-            int rvHookOff = (int)((RV_FLASH_BASE + (RV_HOOK_VA - RV_RAM_BASE)) - FLASH_BASE);
-            uint expectJal = EncodeRvJ(0, (int)(RV_PATCH_DST - RV_HOOK_VA));
-            if (BitConverter.ToUInt32(s2, rvHookOff) != expectJal || BitConverter.ToUInt16(s2, rvHookOff + 4) != 0x0001)
-                throw new Exception("RV trampoline verify fail at 0x84067D32");
-            int dmaOff = (int)((RV_FLASH_BASE + (RV_DMA_READ_VA - RV_RAM_BASE)) - FLASH_BASE);
+            int dmaOff = (int)((RV_FLASH_BASE + (RV_DMA_PATCH_VA - RV_RAM_BASE)) - FLASH_BASE);
             byte[] expectAntiTear = BuildRvAntiTearDmaReadPatch();
             for (int k = 0; k < expectAntiTear.Length; k++)
                 if (s2[dmaOff + k] != expectAntiTear[k])
-                    throw new Exception("RV anti-tear DMA read patch verify fail at 0x84069AC4+" + k);
-            Console.WriteLine("  RISC-V hooks verified: ARM BL 0x{0:X8} + RV JAL 0x{1:X8}->0x{2:X8} + Anti-Tear lw @ 0x{3:X8} (36B)",
-                rvStageHookRt, RV_HOOK_VA, RV_PATCH_DST, RV_DMA_READ_VA);
+                    throw new Exception("RV anti-tear DMA patch verify fail at 0x84069A9E+" + k);
+            int bgeuOff = (int)((RV_FLASH_BASE + (RV_DMA_BGEU_VA - RV_RAM_BASE)) - FLASH_BASE);
+            uint expectBgeu = EncodeRvB(7, 6, 14, unchecked((int)(0x84069ACAu - RV_DMA_BGEU_VA)));
+            if (BitConverter.ToUInt32(s2, bgeuOff) != expectBgeu)
+                throw new Exception("RV bgeu relocation verify fail at 0x84069B06");
+            Console.WriteLine("  RISC-V in-place anti-tear verified: 0x{0:X8} (74B, SPIM0 IDLE wait + 32-bit c.lw) + bgeu @ 0x{1:X8} -> 0x84069ACA (0 hooks, 0 payload)",
+                RV_DMA_PATCH_VA, RV_DMA_BGEU_VA);
         }
 
-        // 校验 payload 内的所有 ARM 32-bit BL/B.W 指向已知合法函数或内部标签 (末尾 16B literal pool + 112B RV32I blob)
-        const int rvBlobLen = 112;
-        const int poolLen = 16;
-        int i = 0, codeEnd = payloadLen - rvBlobLen - poolLen;
+        // 校验 payload 内的所有 ARM 32-bit BL/B.W 指向已知合法函数或内部标签 (末尾 8B literal pool)
+        int i = 0, codeEnd = payloadLen - 8;
         int extCalls = 0;
         while (i < codeEnd)
         {
@@ -993,7 +862,7 @@ class PatchBuilderV7
                 uint tgt = DecodeBranch32(pc, hw1, hw2, out isBl);
                 bool known = tgt == ADDR_SENSOR_WAKE || tgt == ADDR_SENSOR_SLEEP ||
                              tgt == ADDR_SENSOR_WRITE || tgt == ADDR_SENSOR_READ ||
-                             tgt == ADDR_FLASH_SAVE || tgt == ADDR_MEMCPY ||
+                             tgt == ADDR_FLASH_SAVE ||
                              tgt == ADDR_MODE_A_8K || tgt == ADDR_MODE_B_4K ||
                              tgt == ADDR_MODE_C_2K || tgt == ADDR_MODE_D_1K || tgt == ADDR_MODE_E_LP ||
                              (tgt >= PAYLOAD_RT_ADDR && tgt < PAYLOAD_RT_ADDR + (uint)codeEnd);
@@ -1006,9 +875,7 @@ class PatchBuilderV7
         }
         uint p1 = BitConverter.ToUInt32(s2, PAYLOAD_FILE_OFF + codeEnd);
         uint p2 = BitConverter.ToUInt32(s2, PAYLOAD_FILE_OFF + codeEnd + 4);
-        uint p3 = BitConverter.ToUInt32(s2, PAYLOAD_FILE_OFF + codeEnd + 8);
-        uint p4 = BitConverter.ToUInt32(s2, PAYLOAD_FILE_OFF + codeEnd + 12);
-        if (p1 != ADDR_HANDLE_PTR || p2 != ADDR_PERSIST_SLOT || p3 != RV_PATCH_DST || p4 != PAYLOAD_RT_ADDR + (uint)(codeEnd + poolLen))
+        if (p1 != ADDR_HANDLE_PTR || p2 != ADDR_PERSIST_SLOT)
             throw new Exception("Literal pool mismatch");
 
         uint imgSz = BitConverter.ToUInt32(s2, 12);
@@ -1016,7 +883,7 @@ class PatchBuilderV7
         byte[] sha256;
         using (var sha = SHA256.Create()) sha256 = sha.ComputeHash(s2, 0, tlvOff);
         for (int k = 0; k < 32; k++) if (s2[tlvOff + 8 + k] != sha256[k]) throw new Exception("TLV SHA mismatch");
-        Console.WriteLine("  Payload verified: {0} bytes (ARM+pool+112B RV32I), {1} 32-bit branches, MCUboot img_size=0x{2:X} TLV OK",
+        Console.WriteLine("  Payload verified: {0} bytes (ARM+8B pool), {1} 32-bit branches, MCUboot img_size=0x{2:X} TLV OK",
             payloadLen, extCalls, imgSz);
     }
 
