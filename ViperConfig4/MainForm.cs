@@ -1266,7 +1266,7 @@ namespace ViperConfig4
         {
             _snap = new DeviceSnapshot
             {
-                Connected = true, Pid = 0x00E6, FirmwareVersion = "1.09.00", HookActive = true,
+                Connected = true, Pid = 0x00E6, FirmwareVersion = "1.10.00", HookActive = true,
                 BatteryPercent = 88, Charging = 0, PollingRateHz = 8000, ActiveStage = 2,
                 LodAsymmetric = true, LodLift = 11, LodLand = 3, SleepSeconds = 300, LowBatteryPercent = 30,
                 DynEnabled = false, DynMode = 3, DynThreshold = 0, RotationAngle = 0, CustomCurveValid = true,
