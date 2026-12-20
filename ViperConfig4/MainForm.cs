@@ -106,7 +106,9 @@ namespace ViperConfig4
         readonly QuickPresetCard[] _presetBtns = new QuickPresetCard[4];
         bool _presetBusy = false;
         bool _animateSensorSlidersOnce = false;
-        ToggleSwitch _tglFrameSync, _tglOc16k;
+        ToggleSwitch _tglFrameSync, _tglOc16k, _tglLockPollingRate;
+        Panel _pnlLockRateRow;
+        Label _lblLockRateHint;
         readonly Button[] _fpsBtns = new Button[5];
         Label _lblFpsCompare, _lblFpsHint;
         byte _selectedFpsMode = 0;
@@ -1479,6 +1481,12 @@ namespace ViperConfig4
                                                             : (ocOn ? L("需 v1.07 持久", "v1.07 to save") : ""));
                     }
 
+                    _tglLockPollingRate.Enabled = hookOn && t.PersistSupported;
+                    _tglLockPollingRate.Checked = t.PersistLockPollingRate;
+                    _lblLockRateHint.Text = t.PersistLockPollingRate
+                        ? L("● 已开启（移动中锁满回报率 · 静止不发空包 · 无线略增功耗）", "● Active (locked while moving · silent when idle · slightly higher wireless power)")
+                        : L("移动中锁定所选回报率 · 静止不发空包 · 无线模式略增功耗", "Lock polling rate while moving · Silent when idle · Slightly higher wireless power");
+
                     _chkDisableRest.Checked = t.DisableRest;
                     _chkAngleSnap.Checked = (t.AngleSnapping == 1);
                     _chkDownshift.Checked = t.CpiDownshift;
@@ -1508,6 +1516,7 @@ namespace ViperConfig4
                 else
                 {
                     _tglOc16k.Enabled = false;
+                    if (_tglLockPollingRate != null) { _tglLockPollingRate.Enabled = false; _tglLockPollingRate.Checked = false; }
                     _lblFsPersist.Text = _lbl16kPersist.Text = "";
                     HighlightFpsButtons(false, 0);
                     _lblFpsCompare.Text = "";
@@ -1599,7 +1608,7 @@ namespace ViperConfig4
                         LandingSliderToRegs(_sldLanding.Value, out la0, out lb0);
                         bool fs0 = _tglFrameSync.Checked;
                         bool oc0 = fs0 && _tglOc16k.Checked;
-                        _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz0, la0, lb0, oc0, !fs0, 0);
+                        _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz0, la0, lb0, oc0, !fs0, 0, _snap.Sensor.PersistLockPollingRate);
                         log.Add(L("FPS防呆:已自动恢复跟随", "FPS-Guard:Auto"));
                     }
                 }
@@ -1680,6 +1689,7 @@ namespace ViperConfig4
                     LandingSliderToRegs(_sldLanding.Value, out landA, out landB);
                     bool fsOn = _tglFrameSync.Checked;
                     bool oc16k = fsOn && _tglOc16k.Checked;
+                    bool lockRate = _tglLockPollingRate != null && _tglLockPollingRate.Checked;
                     var st = _snap.Sensor;
                     bool sensorChanged = !st.Valid ||
                         _chkDisableRest.Checked != st.DisableRest ||
@@ -1687,13 +1697,14 @@ namespace ViperConfig4
                         _chkDownshift.Checked != st.CpiDownshift ||
                         dz != (byte)st.DeadzoneRaw ||
                         landA != st.Reg12_4D || landB != st.Reg24_54 ||
-                        fsOn != st.FrameSyncEnabled || oc16k != st.Is16KActive;
+                        fsOn != st.FrameSyncEnabled || oc16k != st.Is16KActive ||
+                        lockRate != st.PersistLockPollingRate;
                     if (sensorChanged)
                     {
                         sensorWriteDone = true;
                         if (_snap.Sensor.PersistSupported)
                         {
-                            bool ok = _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz, landA, landB, oc16k, !fsOn, desiredFpsOverride);
+                            bool ok = _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz, landA, landB, oc16k, !fsOn, desiredFpsOverride, lockRate);
                             allOk &= ok;
                             log.Add(ok ? "传感器持久化:OK" : "传感器持久化:FAIL");
                         }
@@ -1880,6 +1891,41 @@ namespace ViperConfig4
                 bool ok = _transport.ApplyFrameSyncAnd16K(_snap.Sensor, fsOn, oc16k, isV7, _zh, out detail, _snap.PollingRateHz);
                 ReadSnapshotAndBind();
                 if (ok) PushHistory(fsOn ? (oc16k ? "开启 16K" : "开启帧同步") : "关闭帧同步", beforeSnap, _snap.Clone());
+                SetStatus((ok ? "✓ " : "⚠ ") + detail, ok ? UiTheme.Accent : UiTheme.Err);
+            }
+            finally
+            {
+                Cursor = Cursors.Default;
+                _presetBusy = false;
+            }
+        }
+
+        void OnLockPollingRateToggled()
+        {
+            if (_presetBusy) return;
+            bool lockOn = _tglLockPollingRate != null && _tglLockPollingRate.Checked;
+            if (_previewMode)
+            {
+                _snap.Sensor.PersistActive = true;
+                if (lockOn) _snap.Sensor.PersistFlags |= 0x20;
+                else _snap.Sensor.PersistFlags &= unchecked((byte)~0x20);
+                BindSnapshotToUi();
+                SetStatus(L("离线预览模式下不会写入设备。", "Preview mode — no device writes."), UiTheme.Warn);
+                return;
+            }
+            if (!_snap.Connected || !_snap.HookActive) return;
+
+            _presetBusy = true;
+            Cursor = Cursors.WaitCursor;
+            var beforeSnap = _snap.Clone();
+            SetStatus(L("正在写入锁定回报率开关...", "Saving Lock Polling Rate..."), UiTheme.Warn);
+            Application.DoEvents();
+            try
+            {
+                string detail;
+                bool ok = _transport.ApplyLockPollingRate(_snap.Sensor, lockOn, _zh, out detail);
+                ReadSnapshotAndBind();
+                if (ok) PushHistory(lockOn ? "开启锁定回报率" : "关闭锁定回报率", beforeSnap, _snap.Clone());
                 SetStatus((ok ? "✓ " : "⚠ ") + detail, ok ? UiTheme.Accent : UiTheme.Err);
             }
             finally
