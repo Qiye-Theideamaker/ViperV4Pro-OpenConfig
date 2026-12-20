@@ -619,7 +619,7 @@ namespace ViperConfig4
             }
             detail = lockOn
                 ? (zh ? "已开启「锁定回报率」（移动中锁定满额回报率 · 静止不发空包 · 已存入板载）" : "Lock Polling Rate ON (locked while moving · silent when idle · saved to Flash)")
-                : (zh ? "已关闭「锁定回报率」（已恢复 100% 原厂发包逻辑 · 已存入板载）" : "Lock Polling Rate OFF (100% stock report behavior · saved to Flash)");
+                : (zh ? "已关闭「锁定回报率」（发包行为与原厂一致 · 已存入板载）" : "Lock Polling Rate OFF (matches stock report behavior · saved to Flash)");
             return true;
         }
 
@@ -1315,14 +1315,26 @@ namespace ViperConfig4
         }
 
         // === 原生写入 API（全部读回验证） ===
-        // 仅切换运行态轮询率 (selector=0)，不写板载 Flash（用于软重训临时中间档，避免反复擦写 Flash）
+        // 仅切换运行态轮询率 (selector=0)，不写板载 Flash；附带运行态读回校验，若未生效则自动回退至 SetPollingRate
         public bool SetPollingRateLiveOnly(int hz)
         {
             byte code = HzToCode(hz);
             if (code == 0) return false;
             byte[] o; int st;
             ErrorReporter.Log("INFO", string.Format("SetPollingRateLiveOnly({0} Hz, code={1}, PID=0x{2:X4})", hz, code, ActivePid));
-            return Exchange(MOUSE_TX, 0, 0x40, new byte[] { 0, code }, 2, out o, out st);
+            Exchange(MOUSE_TX, 0, 0x40, new byte[] { 0, code }, 2, out o, out st);
+            byte liveCode = 0;
+            for (int i = 0; i < 5; i++)
+            {
+                Thread.Sleep(80);
+                if (Exchange(MOUSE_TX, 0, 0xC0, new byte[] { 0, 0 }, 2, out o, out st) && o != null && o.Length >= 2)
+                {
+                    liveCode = o[1];
+                    if (liveCode == code) return true;
+                }
+            }
+            ErrorReporter.Log("WARN", string.Format("SetPollingRateLiveOnly verify mismatch (live={0}, target={1}), falling back to SetPollingRate", liveCode, code));
+            return SetPollingRate(hz);
         }
 
         public bool SetPollingRate(int hz)
