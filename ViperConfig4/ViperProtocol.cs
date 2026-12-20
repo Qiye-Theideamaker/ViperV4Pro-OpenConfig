@@ -567,13 +567,14 @@ namespace ViperConfig4
             return false;
         }
 
+        // v1.10.00 固件存在 SPI DMA 撕裂缺陷，仅 >= v1.11.00 启用锁定回报率开关
         public static bool IsLockRateSupported(string fwVer)
         {
             if (string.IsNullOrEmpty(fwVer)) return false;
             string[] parts = fwVer.Trim().Split('.');
             int maj, min;
             if (parts.Length >= 2 && int.TryParse(parts[0], out maj) && int.TryParse(parts[1], out min))
-                return maj > 1 || (maj == 1 && min >= 10);
+                return maj > 1 || (maj == 1 && min >= 11);
             return false;
         }
 

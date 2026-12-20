@@ -1485,7 +1485,7 @@ namespace ViperConfig4
                     _tglLockPollingRate.Enabled = canLockRate;
                     _tglLockPollingRate.Checked = canLockRate && t.PersistLockPollingRate;
                     _lblLockRateHint.Text = !canLockRate
-                        ? L("需刷入 v1.10.00+ 固件才可启用（当前固件不支持）", "Requires v1.10.00+ firmware (unsupported on current FW)")
+                        ? L("需刷入 v1.11.00+ 固件才可启用（当前固件不支持）", "Requires v1.11.00+ firmware (unsupported on current FW)")
                         : (t.PersistLockPollingRate
                             ? L("● 已开启（移动中锁满回报率 · 静止不发空包 · 无线略增功耗）", "● Active (locked while moving · silent when idle · slightly higher wireless power)")
                             : L("移动中锁定所选回报率 · 静止不发空包 · 无线模式略增功耗", "Lock polling rate while moving · Silent when idle · Slightly higher wireless power"));
@@ -1935,7 +1935,7 @@ namespace ViperConfig4
             if (!_snap.Connected || !_snap.HookActive) return;
             if (!ViperTransport.IsLockRateSupported(_snap.FirmwareVersion))
             {
-                SetStatus(L("⚠ 需刷入 v1.10.00+ 固件才支持锁定回报率。", "⚠ v1.10.00+ firmware required for Lock Polling Rate."), UiTheme.Warn);
+                SetStatus(L("⚠ 需刷入 v1.11.00+ 固件才支持锁定回报率。", "⚠ v1.11.00+ firmware required for Lock Polling Rate."), UiTheme.Warn);
                 BindSnapshotToUi();
                 return;
             }
