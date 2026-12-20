@@ -1617,11 +1617,34 @@ namespace ViperConfig4
                     ushort ex = (i < _snap.Stages.Count) ? _snap.Stages[i].Extra : (ushort)0;
                     stages.Add(new DpiStage { Index = i + 1, X = (int)_dpiX[i].Value, Y = (int)_dpiY[i].Value, Extra = ex });
                 }
-                bool dok = _transport.SetDpiStages(stages, act);
-                allOk &= dok; log.Add("DPI:" + (dok ? "OK" : "FAIL"));
+                bool dpiChanged = (act != _snap.ActiveStage) || (stages.Count != _snap.Stages.Count);
+                if (!dpiChanged)
+                {
+                    for (int i = 0; i < stages.Count; i++)
+                    {
+                        if (stages[i].X != _snap.Stages[i].X || stages[i].Y != _snap.Stages[i].Y)
+                        {
+                            dpiChanged = true;
+                            break;
+                        }
+                    }
+                }
+                if (dpiChanged)
+                {
+                    bool dok = _transport.SetDpiStages(stages, act);
+                    allOk &= dok; log.Add("DPI:" + (dok ? "OK" : "FAIL"));
+                }
 
-                bool lok = _transport.SetLod(_radLodAsym.Checked, _cmbLodPreset.SelectedIndex, _sldLodLift.Value, _sldLodLand.Value);
-                allOk &= lok; log.Add("LOD:" + (lok ? "OK" : "FAIL"));
+                // LOD 仅在真正改动时才写入，避免每次点「应用」无条件发原厂 Class 11 命令扰动传感器锁相
+                bool wantAsym = _radLodAsym.Checked;
+                bool lodChanged = (wantAsym != _snap.LodAsymmetric) ||
+                    (wantAsym ? (_sldLodLift.Value != _snap.LodLift || _sldLodLand.Value != _snap.LodLand)
+                              : (_cmbLodPreset.SelectedIndex != _snap.LodPreset));
+                if (lodChanged)
+                {
+                    bool lok = _transport.SetLod(wantAsym, _cmbLodPreset.SelectedIndex, _sldLodLift.Value, _sldLodLand.Value);
+                    allOk &= lok; log.Add("LOD:" + (lok ? "OK" : "FAIL"));
+                }
 
                 if ((int)_numSleep.Value != _snap.SleepSeconds)
                 {
@@ -1649,6 +1672,7 @@ namespace ViperConfig4
                         allOk &= ledOk; log.Add("LED:" + (ledOk ? "OK" : "FAIL"));
                     }
                 }
+                bool sensorWriteDone = false;
                 if (_snap.HookActive && !fpsAutoAdjusted)
                 {
                     byte dz = (byte)Math.Max(0, Math.Min(63, _sldDeadzone.Value));
@@ -1666,6 +1690,7 @@ namespace ViperConfig4
                         fsOn != st.FrameSyncEnabled || oc16k != st.Is16KActive;
                     if (sensorChanged)
                     {
+                        sensorWriteDone = true;
                         if (_snap.Sensor.PersistSupported)
                         {
                             bool ok = _transport.WritePersistentSensor(_chkDisableRest.Checked, _chkAngleSnap.Checked, _chkDownshift.Checked, dz, landA, landB, oc16k, !fsOn, desiredFpsOverride);
@@ -1684,6 +1709,21 @@ namespace ViperConfig4
                         }
                     }
                 }
+
+                // 写完 LOD 或其他可能扰动传感器的参数后，补一次锁相检查；若改了 LOD 且处于 4K/8K 锁相态则主动软重训防止跳过 40 拍半失锁
+                bool touchedSensor = lodChanged || dpiChanged || sensorWriteDone;
+                if (touchedSensor && _snap.HookActive && !_snap.Sensor.PersistFrameSyncOff && _tglFrameSync.Checked)
+                {
+                    int curRate = _selectedRate > 0 ? _selectedRate : (_snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000);
+                    int expFps = ViperTransport.FpsModeToHz(desiredFpsOverride);
+                    if (expFps <= 0) expFps = (_tglOc16k.Checked && curRate >= 8000) ? 16000 : curRate;
+                    bool forceRetrain = lodChanged && (curRate >= 4000) && (_snap.Pid == 0x00E6);
+                    bool retrained; string lockNote;
+                    bool lockOk = _transport.EnsureClean8KLock(curRate, expFps, forceRetrain, out retrained, out lockNote);
+                    allOk &= lockOk;
+                    if (retrained) log.Add(L("锁相重训:OK", "LockRetrain:OK"));
+                    else if (!lockOk) log.Add(L("锁相异常", "LockCheck:WARN"));
+                }
             }
             else if (_currentTab == 2)
             {
@@ -1697,6 +1737,19 @@ namespace ViperConfig4
                 {
                     bool cok = _transport.WriteCustomCurve(_curveCanvas.ExportTo250());
                     allOk &= cok; log.Add("自定义曲线:" + (cok ? "OK" : "FAIL"));
+                }
+
+                // 角度与动态灵敏度均属原厂 Class 11 传感器命令，写完后补一次锁相检查并按需软重训
+                if (_snap.HookActive && !_snap.Sensor.PersistFrameSyncOff && _snap.Sensor.FrameSyncEnabled)
+                {
+                    int curRate = _snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000;
+                    int expFps = ViperTransport.FpsModeToHz(_snap.Sensor.PersistFpsOverride);
+                    if (expFps <= 0) expFps = _snap.Sensor.Is16KActive ? 16000 : curRate;
+                    bool retrained; string lockNote;
+                    bool lockOk = _transport.EnsureClean8KLock(curRate, expFps, false, out retrained, out lockNote);
+                    allOk &= lockOk;
+                    if (retrained) log.Add(L("锁相重训:OK", "LockRetrain:OK"));
+                    else if (!lockOk) log.Add(L("锁相异常", "LockCheck:WARN"));
                 }
             }
             else if (_currentTab == 3)

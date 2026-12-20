@@ -688,42 +688,70 @@ namespace ViperConfig4
             return ok;
         }
 
-        // 智能按需重训帧同步锁相：仅当检测到当前处于异步态时触发邻近档软重训，并严格恢复到用户当前轮询率
+        // 收紧 4K / 8K / 16K 锁相判定：不仅看 b24:40==0x41，还同时核验 b24:41 分频、b24:46 锁相标志、b6:57 帧周期与 b6:53 同步通道
+        static bool IsLockHealthy(int effectiveHz, byte b40, byte b41, byte b46, byte b657, byte b653)
+        {
+            if (b40 != 0x41 || b653 == 0x01) return false;
+            if (effectiveHz >= 16000)
+                return b41 == 0x10 && b46 == 0x80 && b657 == 0x64;
+            if (effectiveHz >= 8000)
+                return (b41 == 0x11 || b41 == 0x10) && b46 == 0x80 && b657 == 0x64;
+            if (effectiveHz >= 4000)
+                return b41 == 0x12 && b46 == 0x00 && b657 == 0x32;
+            if (effectiveHz >= 2000)
+                return b41 == 0x13 && b46 == 0x00 && b657 == 0x19;
+            return b41 == 0x14 && b46 == 0x00;
+        }
+
+        // 智能按需重训帧同步锁相：支持严格 4K/8K 多寄存器判定与 LOD 后强制 4K→8K→4K 软重训
         public bool EnsureClean8KLock(out bool retrained, out string note)
         {
-            return EnsureClean8KLock(8000, out retrained, out note);
+            return EnsureClean8KLock(8000, 0, false, out retrained, out note);
         }
 
         public bool EnsureClean8KLock(int targetHz, out bool retrained, out string note)
         {
+            return EnsureClean8KLock(targetHz, 0, false, out retrained, out note);
+        }
+
+        public bool EnsureClean8KLock(int targetHz, int expectedFps, bool forceRetrain, out bool retrained, out string note)
+        {
             retrained = false;
             note = "";
             if (targetHz <= 0) targetHz = 8000;
-            byte b40, b46;
-            if (!SpiRead(24, 0x40, out b40) || !SpiRead(24, 0x46, out b46))
+            int checkFps = (expectedFps > targetHz) ? expectedFps : targetHz;
+
+            byte b40, b41, b46, b657, b653;
+            if (!SpiRead(24, 0x40, out b40) || !SpiRead(24, 0x41, out b41) || !SpiRead(24, 0x46, out b46) ||
+                !SpiRead(6, 0x57, out b657) || !SpiRead(6, 0x53, out b653))
             {
                 note = "读取锁相状态失败";
                 return false;
             }
-            // 原厂反汇编实证：仅 Mode A (8K) 设置 b24:46=0x80；Mode B/C/D (4K/2K/1K) 正常锁相态为 b24:40=0x41, b24:46=0x00
-            bool alreadyLocked = (targetHz >= 8000) ? (b40 == 0x41 && b46 == 0x80) : (b40 == 0x41);
-            if (alreadyLocked)
+            bool alreadyLocked = IsLockHealthy(checkFps, b40, b41, b46, b657, b653);
+            ErrorReporter.Log("INFO", string.Format("LockCheck pre(hz={0}, fps={1}, force={2}): b24:40={3:X2} 41={4:X2} 46={5:X2} b6:57={6:X2} 53={7:X2} healthy={8}",
+                targetHz, checkFps, forceRetrain, b40, b41, b46, b657, b653, alreadyLocked));
+
+            if (alreadyLocked && !forceRetrain)
             {
-                return true; // 锁相完好，绝不触碰轮询率也不写 b24:40=00
+                return true; // 锁相完好且无需强制重训，绝不触碰轮询率
             }
 
-            // 检测到锁相已断开（刚从 ④ 自由异步切出）：通过邻近档 -> targetHz 触发原厂 Mode 重训
-            int tmpHz = (targetHz == 8000) ? 4000 : ((targetHz == 4000) ? 2000 : 4000);
+            // 触发原厂 Mode 重训：4K 走 4K→8K→4K（触发完整高频约 40 拍训练），8K 走 8K→4K→8K
+            int tmpHz = (targetHz == 8000) ? 4000 : ((targetHz == 4000) ? 8000 : 4000);
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 SetPollingRate(tmpHz);
-                Thread.Sleep(180);
+                Thread.Sleep(200);
                 SetPollingRate(targetHz);
-                Thread.Sleep(240);
+                Thread.Sleep(260);
 
-                if (SpiRead(24, 0x40, out b40) && SpiRead(24, 0x46, out b46))
+                if (SpiRead(24, 0x40, out b40) && SpiRead(24, 0x41, out b41) && SpiRead(24, 0x46, out b46) &&
+                    SpiRead(6, 0x57, out b657) && SpiRead(6, 0x53, out b653))
                 {
-                    bool okNow = (targetHz >= 8000) ? (b40 == 0x41 && b46 == 0x80) : (b40 == 0x41);
+                    bool okNow = IsLockHealthy(checkFps, b40, b41, b46, b657, b653);
+                    ErrorReporter.Log("INFO", string.Format("LockCheck post#{0}(hz={1}, fps={2}): b24:40={3:X2} 41={4:X2} 46={5:X2} b6:57={6:X2} 53={7:X2} healthy={8}",
+                        attempt + 1, targetHz, checkFps, b40, b41, b46, b657, b653, okNow));
                     if (okNow)
                     {
                         retrained = true;
