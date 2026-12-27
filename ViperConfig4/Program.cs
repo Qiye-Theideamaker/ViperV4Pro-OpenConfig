@@ -24,17 +24,15 @@ namespace ViperConfig4
 {
     static class Program
     {
-        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-
         [STAThread]
         static int Main(string[] args)
         {
-            try { SetProcessDPIAware(); } catch { }
+            UiTheme.EnablePerMonitorV2Dpi();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             UiTheme.EnsureAppDarkMode();
 
-            bool selftest = false, preview = false, clearPersist = false;
+            bool selftest = false, preview = false, clearPersist = false, startInTray = false;
             bool zh = System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
             string exeName = System.IO.Path.GetFileNameWithoutExtension(Application.ExecutablePath);
             if (exeName.EndsWith("_EN", StringComparison.OrdinalIgnoreCase) || exeName.EndsWith("-EN", StringComparison.OrdinalIgnoreCase))
@@ -46,6 +44,7 @@ namespace ViperConfig4
                 if (a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)) selftest = true;
                 else if (a.Equals("--preview", StringComparison.OrdinalIgnoreCase)) preview = true;
                 else if (a.Equals("--clear-persist", StringComparison.OrdinalIgnoreCase)) clearPersist = true;
+                else if (a.Equals("--tray", StringComparison.OrdinalIgnoreCase) || a.Equals("--minimized", StringComparison.OrdinalIgnoreCase)) startInTray = true;
                 else if (a.Equals("--en", StringComparison.OrdinalIgnoreCase)) zh = false;
                 else if (a.Equals("--zh", StringComparison.OrdinalIgnoreCase)) zh = true;
                 else if (a.Equals("--screenshot", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) shotDir = args[++i];
@@ -57,8 +56,53 @@ namespace ViperConfig4
 
             ErrorReporter.InstallGlobalHandlers(zh);
             Application.AddMessageFilter(new WheelGuardFilter());
-            Application.Run(new MainForm(preview, zh));
+            int _c1, _c2; FirmwareManager.CleanAllUpdaterTempResidue(null, out _c1, out _c2);
+
+            if (!preview && !RunStartupHardwareGateIfNeeded(zh))
+                return 0;
+
+            Application.Run(new MainForm(preview, zh, startInTray));
             return 0;
+        }
+
+        static bool RunStartupHardwareGateIfNeeded(bool zh)
+        {
+            UiPrefs prefs = UiPrefs.Load();
+            UiTheme.ApplyAccent(System.Drawing.Color.FromArgb(prefs.AccentRgb), prefs.BorderTintPct);
+            UiTheme.AnimationsEnabled = prefs.EnableUiAnimations;
+
+            // 已有本机有效签名认证记录的老用户直接秒进主界面（0ms 不阻塞启动），
+            // 换插新鼠标/异常鼠标由主界面后台异步读快照后的 CheckRuntimeNewDeviceGate() 自动拦截！
+            if (prefs.HasAnyVerifiedDevice()) return true;
+
+            using (var dlg = new HardwareGateDialog(
+                "ViperConfig 4",
+                "Razer Viper V4 Pro",
+                "PID=0x00E5",
+                zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN,
+                zh,
+                false,
+                "ViperConfig4.app_icon.png",
+                () => {
+                    var wl = ViperTransport.VerifyGenuineHardwareForFlashing(zh);
+                    return new HardwareGateCheckResult
+                    {
+                        Passed = wl.Passed,
+                        HasWirelessDonglePlugged = wl.HasWirelessDonglePlugged,
+                        DeviceHash = wl.DetectedDeviceHash,
+                        Headline = wl.Headline,
+                        ReportText = wl.BuildReportText(zh)
+                    };
+                }))
+            {
+                if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrEmpty(dlg.VerifiedDeviceHash))
+                {
+                    prefs.AddVerifiedDevice(dlg.VerifiedDeviceHash);
+                    prefs.Save();
+                    return true;
+                }
+                return false;
+            }
         }
 
         static int RunClearPersistCli(bool zh)
@@ -349,8 +393,17 @@ namespace ViperConfig4
                     throw new Exception("1.09.90 must block 4K Frame Sync OFF");
                 if (ViperTransport.CanEnable16KAsync(8000, true, true, "1.09.00", zh, out rej))
                     throw new Exception("Legacy 1.09.00 must block 16K Async");
-                if (ErrorReporter.APP_VERSION != "v1.13.02" || ErrorReporter.APP_VERSION.ToUpperInvariant().Contains("EXP") || ErrorReporter.APP_VERSION.ToLowerInvariant().Contains("test"))
+                if (ErrorReporter.APP_VERSION != "v1.13.03" || ErrorReporter.APP_VERSION.ToUpperInvariant().Contains("EXP") || ErrorReporter.APP_VERSION.ToLowerInvariant().Contains("test"))
                     throw new Exception("Unexpected APP_VERSION: " + ErrorReporter.APP_VERSION);
+
+                // 6d-1. 测试 V4P 接收器 3 路独立 LED 线序映射（逻辑 1-2-3 ↔ 线序 2-1-3）
+                byte[] wireLeds = ViperTransport.MapLogicalLedsToWire(1, 2, 3);
+                if (wireLeds == null || wireLeds.Length != 3 || wireLeds[0] != 2 || wireLeds[1] != 1 || wireLeds[2] != 3)
+                    throw new Exception("MapLogicalLedsToWire(1,2,3) must return [2,1,3]");
+                byte l1, l2, l3;
+                ViperTransport.MapWireLedsToLogical(2, 1, 3, out l1, out l2, out l3);
+                if (l1 != 1 || l2 != 2 || l3 != 3)
+                    throw new Exception("MapWireLedsToLogical(2,1,3) must return (1,2,3)");
 
                 // 6d-2. 低回报率 + 独立传感器刷新率（4K / 8K / 16K）推导、门禁与升级迁移放行
                 var t2k4kLock = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x05, PersistFpsOverride = 2 };
@@ -436,10 +489,12 @@ namespace ViperConfig4
                 if (FirmwareManager.PlanReturnToPreviousStable("1.13.00", true, 0x00E6, singleMf, zh).Action != ReturnToPreviousAction.Blocked)
                     throw new Exception("Wireless 00E6 must be blocked");
 
-                // 7. 测试 UI 窗体构建与诊断报告（离线，不访问 HID）
+                // 7. 测试 UI 窗体构建、5 档 DPI 缩放防溢出审计与诊断报告（离线，不访问 HID）
                 using (var f = new MainForm(true, zh))
                 {
                     f.CreateControl();
+                    foreach (float sc in new[] { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f })
+                        f.RunLayoutAuditForScale(sc);
                     string diag = ErrorReporter.BuildDiagnosticBundle("selftest", null);
                     if (!diag.Contains("RateFpsPair") || !diag.Contains("SensorFps"))
                         throw new Exception("Diagnostic bundle missing RateFpsPair/SensorFps");

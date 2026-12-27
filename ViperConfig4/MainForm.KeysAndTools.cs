@@ -225,34 +225,37 @@ namespace ViperConfig4
                 }
             };
 
-            // 系统托盘（仅在开启软件宏总开关且最小化时使用）
+            // 统一系统托盘（支持常驻右下角托盘、关闭/最小化收进托盘、开机静默启动与软件宏后台运行）
             if (!_previewMode)
             {
-                _trayIcon = new NotifyIcon { Visible = false, Text = "ViperConfig 4" };
+                _trayIcon = new NotifyIcon { Visible = false, Text = "ViperConfig 4 · Razer Viper V4 Pro" };
                 try { if (Icon != null) _trayIcon.Icon = Icon; else _trayIcon.Icon = SystemIcons.Application; } catch { }
-                var menu = new ContextMenuStrip();
-                menu.Items.Add(L("显示主界面", "Show Window"), null, (s, e) => RestoreFromTray());
-                menu.Items.Add(L("暂停/停止全部宏", "Stop All Macros"), null, (s, e) => { _macroEngine.SetEnabled(false); SyncMacroMasterUi(); });
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(L("彻底退出", "Exit"), null, (s, e) => { _macroEngine.SetEnabled(false); Close(); });
-                _trayIcon.ContextMenuStrip = menu;
+                RebuildTrayContextMenu();
+                _trayIcon.MouseClick += (s, e) => {
+                    if (e.Button == MouseButtons.Left)
+                    {
+                        if (Visible && WindowState != FormWindowState.Minimized) HideToTray(false);
+                        else RestoreFromTray();
+                    }
+                };
                 _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
                 Resize += (s, e) =>
                 {
-                    if (WindowState == FormWindowState.Minimized && _macroEngine.Enabled && _trayIcon != null)
+                    if (WindowState == FormWindowState.Minimized && (_prefs.MinimizeToTray || _macroEngine.Enabled) && _trayIcon != null)
                     {
-                        Hide();
-                        _trayIcon.Visible = true;
-                        if (!_trayBalloonShown)
-                        {
-                            _trayBalloonShown = true;
-                            _trayIcon.ShowBalloonTip(2000, "ViperConfig 4", L("软件宏已在系统托盘后台运行，双击图标恢复窗口。", "Macros running in tray. Double-click to restore."), ToolTipIcon.Info);
-                        }
+                        HideToTray(true);
                     }
                 };
             }
             FormClosing += (s, e) =>
             {
+                bool systemShutdown = (e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing);
+                if (!_previewMode && !_forceRealExit && !systemShutdown && _prefs != null && _prefs.MinimizeToTray && _trayIcon != null)
+                {
+                    e.Cancel = true;
+                    HideToTray(true);
+                    return;
+                }
                 ToggleRawInput(false);
                 _macroEngine.SaveToDefault();
                 _macroEngine.Dispose();
@@ -260,12 +263,92 @@ namespace ViperConfig4
             };
         }
 
+        void RebuildTrayContextMenu()
+        {
+            if (_trayIcon == null) return;
+            var menu = new ContextMenuStrip();
+            var miShow = new ToolStripMenuItem(L("显示主界面", "Show Window"));
+            miShow.Font = new Font(miShow.Font, FontStyle.Bold);
+            miShow.Click += (s, e) => RestoreFromTray();
+            menu.Items.Add(miShow);
+
+            var miStart = new ToolStripMenuItem(L("Windows 开机自启", "Start with Windows"))
+            {
+                Checked = WinStartupHelper.IsEnabled("ViperConfig4")
+            };
+            miStart.Click += (s, e) => {
+                bool next = !WinStartupHelper.IsEnabled("ViperConfig4");
+                SetWindowsAutoStart(next);
+            };
+            menu.Items.Add(miStart);
+
+            menu.Items.Add(L("暂停/停止全部宏", "Stop All Macros"), null, (s, e) => { _macroEngine.SetEnabled(false); SyncMacroMasterUi(); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(L("彻底退出", "Exit"), null, (s, e) => {
+                _forceRealExit = true;
+                _macroEngine.SetEnabled(false);
+                Close();
+            });
+            _trayIcon.ContextMenuStrip = menu;
+        }
+
+        void HideToTray(bool showBalloon)
+        {
+            if (_trayIcon == null || _previewMode) return;
+            Hide();
+            _trayIcon.Visible = true;
+            if (showBalloon && !_trayBalloonShown)
+            {
+                _trayBalloonShown = true;
+                string tip = _macroEngine.Enabled
+                    ? L("ViperConfig 4 与软件宏已收进右下角系统托盘，点击图标即可恢复窗口。", "ViperConfig 4 & macros minimized to tray. Click icon to restore.")
+                    : L("ViperConfig 4 已收进右下角系统托盘（零驻留极速待机），点击图标即可恢复窗口。", "ViperConfig 4 minimized to tray (0% idle CPU). Click icon to restore.");
+                _trayIcon.ShowBalloonTip(2000, "ViperConfig 4", tip, ToolTipIcon.Info);
+            }
+        }
+
         void RestoreFromTray()
         {
             Show();
-            WindowState = FormWindowState.Normal;
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
-            if (_trayIcon != null) _trayIcon.Visible = false;
+            if (_trayIcon != null) _trayIcon.Visible = (_prefs != null && _prefs.MinimizeToTray);
+        }
+
+        void SetWindowsAutoStart(bool enable)
+        {
+            string err;
+            bool ok = WinStartupHelper.SetEnabled("ViperConfig4", enable, _prefs == null || _prefs.StartMinimizedToTray, out err);
+            SyncTrayAndStartupUi();
+            RebuildTrayContextMenu();
+            if (ok)
+                SetStatus(enable
+                    ? L("✓ 已开启 Windows 开机自动启动（HKCU 当前用户，免管理员权限）", "✓ Windows Auto-Start enabled (HKCU, no admin required)")
+                    : L("✓ 已关闭 Windows 开机自动启动", "✓ Windows Auto-Start disabled"), UiTheme.Accent);
+            else
+                SetStatus(L("✗ 设置开机自启失败：", "✗ Auto-Start failed: ") + (err ?? ""), UiTheme.Err);
+        }
+
+        void SyncTrayAndStartupUi()
+        {
+            bool prev = _loadingUi;
+            _loadingUi = true;
+            try
+            {
+                bool trayOn = _prefs != null && _prefs.MinimizeToTray;
+                bool startOn = !_previewMode && WinStartupHelper.IsEnabled("ViperConfig4");
+                bool startTray = _prefs == null || _prefs.StartMinimizedToTray;
+                if (_tglMinToTray != null) _tglMinToTray.SetCheckedSilent(trayOn);
+                if (_tglStartWithWin != null) _tglStartWithWin.SetCheckedSilent(startOn);
+                if (_tglStartInTray != null)
+                {
+                    _tglStartInTray.SetCheckedSilent(startTray);
+                    _tglStartInTray.Enabled = startOn || _previewMode;
+                }
+                if (_trayIcon != null && !_previewMode && Visible)
+                    _trayIcon.Visible = trayOn;
+            }
+            finally { _loadingUi = prev; }
         }
 
         // ====================================================================
@@ -615,47 +698,90 @@ namespace ViperConfig4
 
         void RelayoutKeysAndMacrosPage(int w)
         {
+            int pad = UiTheme.S(16);
+            int curPageY = 0;
             if (_cardKeys != null)
             {
-                _cardKeys.Width = w;
-                if (_btnKeysSave != null) _btnKeysSave.Left = w - 144;
-                if (_btnKeysDef != null) _btnKeysDef.Left = w - 238;
-                if (_btnKeysRead != null) _btnKeysRead.Left = w - 332;
-                int colW = Math.Max(260, (w - 44) / 2);
-                int nameW = Math.Min(126, Math.Max(96, colW - 210));
-                int catW = Math.Min(96, Math.Max(74, (colW - nameW - 14) * 42 / 100));
-                int actW = Math.Max(80, colW - nameW - catW - 12);
+                _cardKeys.Left = 0; _cardKeys.Top = curPageY; _cardKeys.Width = w;
+                int y = _cardKeys.ContentTop;
+                int btnH = Math.Max(UiTheme.S(28), (_btnKeysSave != null ? MeasureTextSize(_btnKeysSave.Text, _btnKeysSave.Font).Height + UiTheme.S(10) : UiTheme.S(28)));
+                int saveW = (_btnKeysSave != null) ? Math.Max(UiTheme.S(120), MeasureTextSize(_btnKeysSave.Text, _btnKeysSave.Font).Width + UiTheme.S(20)) : UiTheme.S(128);
+                int defW  = (_btnKeysDef  != null) ? Math.Max(UiTheme.S(80),  MeasureTextSize(_btnKeysDef.Text,  _btnKeysDef.Font).Width  + UiTheme.S(18)) : UiTheme.S(86);
+                int readW = (_btnKeysRead != null) ? Math.Max(UiTheme.S(80),  MeasureTextSize(_btnKeysRead.Text, _btnKeysRead.Font).Width + UiTheme.S(18)) : UiTheme.S(86);
+                int rxBtn = w - pad;
+                if (_btnKeysSave != null) { _btnKeysSave.SetBounds(rxBtn - saveW, y, saveW, btnH); rxBtn = _btnKeysSave.Left - UiTheme.S(8); }
+                if (_btnKeysDef  != null) { _btnKeysDef.SetBounds(rxBtn - defW, y, defW, btnH); rxBtn = _btnKeysDef.Left - UiTheme.S(8); }
+                if (_btnKeysRead != null) { _btnKeysRead.SetBounds(rxBtn - readW, y, readW, btnH); }
+                y += btnH + UiTheme.S(10);
+
+                bool oneCol = (w < UiTheme.S(760));
+                int colW = oneCol ? (w - pad * 2) : Math.Max(UiTheme.S(260), (w - pad * 2 - UiTheme.S(14)) / 2);
+                int nameW = Math.Min(UiTheme.S(136), Math.Max(UiTheme.S(96), colW - UiTheme.S(210)));
+                int catW = Math.Min(UiTheme.S(104), Math.Max(UiTheme.S(76), (colW - nameW - UiTheme.S(14)) * 40 / 100));
+                int actW = Math.Max(UiTheme.S(86), colW - nameW - catW - UiTheme.S(12));
+                int cmbH = (_cmbBtnCat[0] != null) ? Math.Max(UiTheme.S(28), _cmbBtnCat[0].Height) : UiTheme.S(28);
+                int rowH = Math.Max(UiTheme.S(38), cmbH + UiTheme.S(10));
                 for (int i = 0; i < 6; i++)
                 {
-                    int row = i % 3;
-                    int col = i / 3;
-                    int x = 16 + col * (colW + 12);
-                    int y = 84 + row * 48;
-                    if (_lblBtnNames[i] != null) { _lblBtnNames[i].Location = new Point(x, y + 6); _lblBtnNames[i].Width = nameW; }
-                    if (_cmbBtnCat[i] != null) { _cmbBtnCat[i].Location = new Point(x + nameW + 4, y + 2); _cmbBtnCat[i].Width = catW; }
-                    if (_cmbBtnAct[i] != null) { _cmbBtnAct[i].Location = new Point(x + nameW + catW + 10, y + 2); _cmbBtnAct[i].Width = actW; }
+                    int row = oneCol ? i : (i % 3);
+                    int col = oneCol ? 0 : (i / 3);
+                    int x = pad + col * (colW + UiTheme.S(14));
+                    int ry = y + row * rowH;
+                    if (_lblBtnNames[i] != null) _lblBtnNames[i].SetBounds(x, ry + Math.Max(0, (cmbH - _lblBtnNames[i].Height) / 2), nameW, Math.Max(UiTheme.S(20), _lblBtnNames[i].Height));
+                    if (_cmbBtnCat[i] != null) _cmbBtnCat[i].SetBounds(x + nameW + UiTheme.S(4), ry, catW, cmbH);
+                    if (_cmbBtnAct[i] != null) _cmbBtnAct[i].SetBounds(x + nameW + catW + UiTheme.S(10), ry, actW, cmbH);
                 }
-                if (_btnResetDpiBtn != null) _btnResetDpiBtn.Left = w - 180;
-                if (_lblDpiBtnWarn != null) _lblDpiBtnWarn.Width = Math.Max(200, w - 32);
+                y += (oneCol ? 6 : 3) * rowH + UiTheme.S(6);
+                int rBtnW = (_btnResetDpiBtn != null) ? Math.Max(UiTheme.S(156), MeasureTextSize(_btnResetDpiBtn.Text, _btnResetDpiBtn.Font).Width + UiTheme.S(18)) : UiTheme.S(164);
+                if (_chkUnlockDpiBtnRemap != null) _chkUnlockDpiBtnRemap.Location = new Point(pad, y + UiTheme.S(4));
+                if (_btnResetDpiBtn != null)
+                {
+                    int rx = w - pad - rBtnW;
+                    if (_chkUnlockDpiBtnRemap != null && rx < _chkUnlockDpiBtnRemap.Right + UiTheme.S(8))
+                    {
+                        y += Math.Max(UiTheme.S(24), _chkUnlockDpiBtnRemap.Height) + UiTheme.S(6);
+                        _btnResetDpiBtn.SetBounds(pad, y, rBtnW, btnH);
+                    }
+                    else _btnResetDpiBtn.SetBounds(rx, y, rBtnW, btnH);
+                }
+                y += Math.Max(btnH, _chkUnlockDpiBtnRemap != null ? _chkUnlockDpiBtnRemap.Height + UiTheme.S(4) : btnH) + UiTheme.S(6);
+                if (_lblDpiBtnWarn != null)
+                {
+                    int wh = Math.Max(UiTheme.S(22), TextRenderer.MeasureText(_lblDpiBtnWarn.Text, _lblDpiBtnWarn.Font, new Size(Math.Max(200, w - pad * 2), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + UiTheme.S(4));
+                    _lblDpiBtnWarn.SetBounds(pad, y, Math.Max(200, w - pad * 2), wh);
+                    y += wh;
+                }
+                _cardKeys.Height = y + UiTheme.S(12);
+                curPageY = _cardKeys.Bottom + UiTheme.S(14);
             }
             if (_cardMac != null)
             {
-                _cardMac.Width = w;
-                int rightEdge = w - 16;
-                if (_btnMacSave != null) { _btnMacSave.Left = rightEdge - _btnMacSave.Width; rightEdge = _btnMacSave.Left - 8; }
-                if (_btnMacExp != null) { _btnMacExp.Left = rightEdge - _btnMacExp.Width; rightEdge = _btnMacExp.Left - 8; }
-                if (_btnMacImp != null) { _btnMacImp.Left = rightEdge - _btnMacImp.Width; rightEdge = _btnMacImp.Left - 8; }
+                _cardMac.Left = 0; _cardMac.Top = curPageY; _cardMac.Width = w;
+                int rightEdge = w - pad;
+                if (_btnMacSave != null) { _btnMacSave.Left = rightEdge - _btnMacSave.Width; rightEdge = _btnMacSave.Left - UiTheme.S(8); }
+                if (_btnMacExp != null) { _btnMacExp.Left = rightEdge - _btnMacExp.Width; rightEdge = _btnMacExp.Left - UiTheme.S(8); }
+                if (_btnMacImp != null) { _btnMacImp.Left = rightEdge - _btnMacImp.Width; rightEdge = _btnMacImp.Left - UiTheme.S(8); }
                 if (_btnMacroRec != null) { _btnMacroRec.Left = rightEdge - _btnMacroRec.Width; }
-                int rw = Math.Max(360, w - 222 - 16);
-                if (_lbSteps != null) _lbSteps.Width = rw;
-                if (_pnlMacroAdv != null) _pnlMacroAdv.Width = rw;
+                int leftListW = (_lbMacros != null) ? Math.Max(UiTheme.S(184), _lbMacros.Width) : UiTheme.S(190);
+                int rx0 = pad + leftListW + UiTheme.S(16);
+                int rw = Math.Max(UiTheme.S(300), w - rx0 - pad);
+                if (_lbSteps != null) { _lbSteps.Left = rx0; _lbSteps.Width = rw; }
+                if (_pnlMacroAdv != null) { _pnlMacroAdv.Left = rx0; _pnlMacroAdv.Width = rw; }
                 if (_btnMacTest != null)
                 {
-                    int tw = Math.Max(52, rw - 504);
-                    _btnMacTest.Left = 222 + 504;
-                    _btnMacTest.Width = Math.Min(tw, Math.Max(52, w - 16 - _btnMacTest.Left));
+                    int tw = Math.Max(UiTheme.S(56), Math.Min(UiTheme.S(88), w - pad - _btnMacTest.Left));
+                    _btnMacTest.Width = tw;
                 }
-                if (_lblMacNote != null) _lblMacNote.Width = Math.Max(200, w - 32);
+                if (_lblMacNote != null)
+                {
+                    int nh = Math.Max(UiTheme.S(22), TextRenderer.MeasureText(_lblMacNote.Text, _lblMacNote.Font, new Size(Math.Max(200, w - pad * 2), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + UiTheme.S(4));
+                    _lblMacNote.Width = Math.Max(200, w - pad * 2);
+                    _lblMacNote.Height = nh;
+                }
+                int maxBot = _cardMac.ContentTop + UiTheme.S(380);
+                foreach (Control c in _cardMac.Controls)
+                    if (c.Visible && c.Bottom > maxBot) maxBot = c.Bottom;
+                _cardMac.Height = maxBot + UiTheme.S(12);
             }
         }
 

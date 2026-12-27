@@ -46,7 +46,6 @@ namespace ViperConfig4
         DeviceSnapshot _snap = new DeviceSnapshot();
         readonly bool _previewMode;
         bool _zh = true;
-        bool _expertMode = true;
         bool _hasUnsavedChanges = false;
         int _currentTab = 0;
         bool _loadingUi = false;
@@ -55,7 +54,6 @@ namespace ViperConfig4
         DarkComboBox _cmbDevices;
         Label _lblDeviceTitle, _lblFwBadge, _lblHookBadge, _lblBatBadge, _lblHeroKpi, _lblSafeHint, _lblStatus;
         PictureBox _pbCat;
-        ModeSegmentedSwitch _modeSwitch;
         Button _btnRefresh, _btnImport, _btnExport, _btnLang, _btnApply, _btnUndo, _btnRedo, _btnSponsor;
         ToolTip _tips = new ToolTip();
         float _dpiScale = 1.0f;
@@ -64,9 +62,26 @@ namespace ViperConfig4
         UiPrefs _prefs = new UiPrefs();
         Image _rawWallpaper;
         PageCanvasPanel _contentHost;
-        Panel _titleBar, _heroBar, _dockBar, _botBar, _applyWrap;
+        Panel _titleBar, _heroBar, _dockBar, _botBar, _applyWrap, _winBtnHost, _dockBot, _dockBrandBadge;
         WindowCaptionButton _btnWinMin, _btnWinMax, _btnWinClose;
         System.Windows.Forms.Timer _resizeDebounceTimer;
+        System.Windows.Forms.Timer _resizeThrottleTimer, _winBoundsAnimTimer, _fadeInTimer;
+        bool _inSizeMove;
+        bool _layoutPendingAllPages;
+        float _dockIndicatorY = -1f, _dockIndicatorTargetY = -1f, _dockIndicatorVel = 0f;
+        sealed class CascadeCardAnim { public Control Ctrl; public int BaseTop; public float Delay; public float Offset; public float Vel; }
+        readonly List<CascadeCardAnim> _pageCascade = new List<CascadeCardAnim>();
+        int _pageAnimTab = -1;
+        float _pageAnimElapsed = 0f;
+        readonly object _dockAnimKey = new object();
+        readonly object _pageAnimKey = new object();
+        FluidToastPill _toastPill;
+        readonly Stopwatch _fadeAnimSw = new Stopwatch();
+        readonly Stopwatch _winAnimSw = new Stopwatch();
+        Rectangle _winAnimFrom, _winAnimTo;
+        bool _runtimeGateShowing;
+        readonly bool _startInTray;
+        bool _forceRealExit;
 
         string L(string zh, string en) { return _zh ? zh : en; }
 
@@ -84,8 +99,8 @@ namespace ViperConfig4
         // Page 0: 性能总览（第一行 USB 回报率 1K/2K/4K/8K；第二行传感器刷新率 1K/2K/4K/8K/16K）
         readonly int[] _rateVals = new[] { 1000, 2000, 4000, 8000, 16000 };
         readonly int[] _scanVals = new[] { 1000, 2000, 4000, 8000, 16000 };
-        readonly Button[] _rateBtns = new Button[4];
-        readonly Button[] _scanBtns = new Button[5]; // 传感器刷新率：1K / 2K / 4K / 8K / 16K
+        FluidPillBar _ratePillBar;
+        FluidPillBar _scanPillBar; // 传感器刷新率：1K / 2K / 4K / 8K / 16K
         int _selectedRate = 8000; // 当前选中的 USB 回报率 (1000/2000/4000/8000)
         int _selectedScanHz = 8000; // 当前选中的传感器刷新率具体数值 (1000/2000/4000/8000/16000)
         string _lastLiveModeShort = "";
@@ -178,10 +193,8 @@ namespace ViperConfig4
         // Page 5: 固件与更新中心
         Label _lblFwCurBig, _lblFwDongle, _lblFwConnHint, _lblFwCheckResult, _lblFwSha, _lblFwFlashWarn;
         TextBox _txtManifestUrl;
-        Button _btnCheckUpdate, _btnOpenOfficial, _btnDoUpdate, _btnDoRollback, _btnClearPersist, _btnCleanTemp, _btnReturnPrevStable;
+        Button _btnCheckUpdate, _btnImportStockFw, _btnOpenOfficial, _btnDoUpdate, _btnDoRollback, _btnClearPersist, _btnCleanTemp, _btnReturnPrevStable;
         System.Windows.Forms.Timer _hotplugTimer;
-        bool _fpsOverridePendingReboot = false;
-        int _fpsOverridePrevActualFps = 0;
         string _lastDevSignature = "";
         DarkComboBox _cmbReleases;
         TextBox _txtChangelog;
@@ -193,6 +206,9 @@ namespace ViperConfig4
         const int WM_NCHITTEST = 0x0084;
         const int WM_NCLBUTTONDOWN = 0x00A1;
         const int WM_GETMINMAXINFO = 0x0024;
+        const int WM_DPICHANGED = 0x02E0;
+        const int WM_ENTERSIZEMOVE = 0x0231;
+        const int WM_EXITSIZEMOVE = 0x0232;
         const int HTCAPTION = 2;
         const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
         const int DBT_DEVNODES_CHANGED = 0x0007;
@@ -207,6 +223,8 @@ namespace ViperConfig4
         [StructLayout(LayoutKind.Sequential)]
         struct POINTAPI { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)]
+        struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
         struct MINMAXINFO { public POINTAPI ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize; }
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devs, uint num, uint size);
@@ -217,34 +235,54 @@ namespace ViperConfig4
         [DllImport("user32.dll")]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-        public MainForm(bool previewMode, bool startChinese)
+        public MainForm(bool previewMode, bool startChinese) : this(previewMode, startChinese, false) { }
+
+        public MainForm(bool previewMode, bool startChinese, bool startInTray)
         {
             _previewMode = previewMode;
             _zh = startChinese;
-            try
-            {
-                using (var g = CreateGraphics())
-                    _dpiScale = Math.Max(1.0f, g.DpiX / 96.0f);
-            }
-            catch { _dpiScale = 1.0f; }
+            _startInTray = startInTray;
+            _dpiScale = Math.Max(1.0f, UiTheme.QueryWindowDpiScale(this));
+            UiTheme.DpiScale = _dpiScale;
             AutoScaleMode = AutoScaleMode.None;
             Text = "ViperConfig 4 · Razer Viper V4 Pro";
             try { var ic = Icon.ExtractAssociatedIcon(Application.ExecutablePath); if (ic != null) Icon = ic; } catch { }
             _prefs = UiPrefs.Load();
+            UiTheme.AnimationsEnabled = _prefs.EnableUiAnimations;
             UiTheme.ApplyAccent(Color.FromArgb(_prefs.AccentRgb), _prefs.BorderTintPct);
             UiTheme.CardOpacity = _prefs.CardAlpha;
             UiTheme.BorderAlpha = _prefs.BorderAlpha;
             UiTheme.ControlAlpha = _prefs.ControlAlpha;
             FormBorderStyle = FormBorderStyle.None;
             Padding = new Padding(1);
-            Size = new Size(_prefs.WinWidth, _prefs.WinHeight);
-            MinimumSize = new Size(960, 640);
+            ApplyAdaptiveWindowBounds(false);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = UiTheme.Bg;
             ForeColor = UiTheme.Text;
             Font = new Font("Microsoft YaHei UI", 9.0f);
             DoubleBuffered = true;
             KeyPreview = true;
+            AllowDrop = true;
+            if (UiTheme.AnimationsEnabled && !_previewMode && !_startInTray) Opacity = 0.0;
+            DragEnter += (s, e) => {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0 && files[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        e.Effect = DragDropEffects.Copy;
+                }
+            };
+            DragDrop += (s, e) => {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0 && files[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SwitchTab(5);
+                        RunImportStockAndBuildVfw(files[0]);
+                    }
+                }
+            };
             KeyDown += (s, e) => {
                 if (e.Control && e.Shift && e.KeyCode == Keys.R) { EmergencyClearPersistSlot(); e.Handled = true; e.SuppressKeyPress = true; }
                 else if (e.Control && e.KeyCode == Keys.Z) { PerformUndo(); e.Handled = true; }
@@ -266,20 +304,37 @@ namespace ViperConfig4
                 HandleUsbHotplug();
             };
 
-            // 窗口自由缩放防抖重排（按需触发、结束立即 Stop，待机 0% CPU）
-            _resizeDebounceTimer = new System.Windows.Forms.Timer { Interval = 80 };
+            // 窗口自由缩放 60fps 节流与防抖重排（拖拽中仅排当前可见页，松手补排其余页，待机 0% CPU）
+            _resizeThrottleTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _resizeThrottleTimer.Tick += (s, e) => {
+                _resizeThrottleTimer.Stop();
+                if (IsDisposed || WindowState == FormWindowState.Minimized) return;
+                DoResponsiveRelayout(_inSizeMove);
+            };
+            _resizeDebounceTimer = new System.Windows.Forms.Timer { Interval = 90 };
             _resizeDebounceTimer.Tick += (s, e) => {
                 _resizeDebounceTimer.Stop();
+                if (IsDisposed || _inSizeMove) return;
                 RebuildWallpaperCache();
-                DoResponsiveRelayout();
+                if (_layoutPendingAllPages) DoResponsiveRelayout(false);
             };
+            _winBoundsAnimTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _winBoundsAnimTimer.Tick += (s, e) => StepWindowBoundsAnimation();
+
             Resize += (s, e) => {
                 if (WindowState == FormWindowState.Minimized) return;
                 bool isMax = (WindowState == FormWindowState.Maximized);
                 Padding = isMax ? Padding.Empty : new Padding(1);
                 if (_btnWinMax != null) { _btnWinMax.IsMaximized = isMax; _btnWinMax.Invalidate(); }
-                DoResponsiveRelayout();
-                Invalidate();
+                if (_inSizeMove && _resizeThrottleTimer != null)
+                {
+                    if (!_resizeThrottleTimer.Enabled) _resizeThrottleTimer.Start();
+                }
+                else
+                {
+                    DoResponsiveRelayout(false);
+                    Invalidate();
+                }
                 if (_rawWallpaper != null && _resizeDebounceTimer != null)
                 {
                     _resizeDebounceTimer.Stop();
@@ -288,14 +343,106 @@ namespace ViperConfig4
             };
 
             Shown += (s, e) => {
+                _dpiScale = Math.Max(1.0f, UiTheme.QueryWindowDpiScale(this));
+                UiTheme.DpiScale = _dpiScale;
+                ApplyAdaptiveWindowBounds(false);
                 UiTheme.ApplyDarkWindowFrame(this);
                 LoadWallpaperFromPrefs();
                 RefreshAdaptiveAccentAndApply(false);
                 SyncWindowsEppUi();
-                DoResponsiveRelayout();
+                SyncTrayAndStartupUi();
+                SyncAnimAndVerifyUi();
+                DoResponsiveRelayout(false);
+                if (UiTheme.AnimationsEnabled && !_previewMode && !_startInTray)
+                {
+                    _fadeAnimSw.Restart();
+                    _fadeInTimer = new System.Windows.Forms.Timer { Interval = 15 };
+                    _fadeInTimer.Tick += (fs, fe) => {
+                        if (IsDisposed) { _fadeInTimer.Stop(); return; }
+                        double t = _fadeAnimSw.ElapsedMilliseconds / 220.0;
+                        if (t >= 1.0) { Opacity = 1.0; _fadeInTimer.Stop(); }
+                        else
+                        {
+                            double ease = 1.0 - Math.Pow(1.0 - t, 3.0);
+                            Opacity = Math.Max(0.05, Math.Min(1.0, ease));
+                        }
+                    };
+                    _fadeInTimer.Start();
+                }
+                else
+                {
+                    Opacity = 1.0;
+                }
+                if (!_previewMode)
+                {
+                    WinStartupHelper.SyncPathIfEnabled("ViperConfig4", _prefs.StartMinimizedToTray);
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ => { int r1, r2; FirmwareManager.CleanAllUpdaterTempResidue(null, out r1, out r2); });
+                }
                 if (_previewMode) LoadPreviewData();
-                else RefreshDevices(true);
+                else
+                {
+                    // 延迟 160ms 等首帧淡入动画丝滑走完再在后台线程异步扫描 USB，彻底消灭启动卡顿！
+                    var bootScan = new System.Windows.Forms.Timer { Interval = UiTheme.AnimationsEnabled ? 160 : 20 };
+                    bootScan.Tick += (bs, be) => { bootScan.Stop(); bootScan.Dispose(); if (!IsDisposed) RefreshDevicesAsync(); };
+                    bootScan.Start();
+                }
+                if (_startInTray && !_previewMode)
+                {
+                    BeginInvoke((Action)(() => HideToTray(false)));
+                }
             };
+        }
+
+        void ApplyAdaptiveWindowBounds(bool resetToDefault)
+        {
+            try
+            {
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                if (wa.Width < 400 || wa.Height < 300) wa = Screen.PrimaryScreen.WorkingArea;
+                int minW = Math.Min(Math.Max(640, wa.Width - 24), UiTheme.S(760));
+                int minH = Math.Min(Math.Max(460, wa.Height - 24), UiTheme.S(520));
+                MinimumSize = new Size(minW, minH);
+
+                int idealW = Math.Min((int)(wa.Width * 0.88), UiTheme.S(1220));
+                int idealH = Math.Min((int)(wa.Height * 0.88), UiTheme.S(780));
+                int targetW = resetToDefault ? idealW : _prefs.WinWidth;
+                int targetH = resetToDefault ? idealH : _prefs.WinHeight;
+
+                if (!resetToDefault && _dpiScale >= 1.2f && targetW < UiTheme.S(980)) targetW = idealW;
+                if (!resetToDefault && _dpiScale >= 1.2f && targetH < UiTheme.S(640)) targetH = idealH;
+
+                targetW = Math.Max(minW, Math.Min(wa.Width - 16, targetW));
+                targetH = Math.Max(minH, Math.Min(wa.Height - 16, targetH));
+                Size = new Size(targetW, targetH);
+            }
+            catch
+            {
+                MinimumSize = new Size(UiTheme.S(760), UiTheme.S(520));
+                Size = new Size(UiTheme.S(1180), UiTheme.S(760));
+            }
+        }
+
+        public void RunLayoutAuditForScale(float scale)
+        {
+            _dpiScale = scale;
+            UiTheme.DpiScale = scale;
+            DoResponsiveRelayout();
+            for (int p = 0; p < PAGE_COUNT; p++)
+            {
+                if (_pages[p] == null) continue;
+                foreach (Control child in _pages[p].Controls)
+                {
+                    var card = child as CardPanel;
+                    if (card == null || !card.Visible) continue;
+                    foreach (Control c in card.Controls)
+                    {
+                        if (!c.Visible) continue;
+                        if (c.Bottom > card.Height + 4)
+                            throw new Exception(string.Format("Layout overflow at scale {0:0.00}x on page {1} card '{2}' control '{3}' (Bottom={4} > CardH={5})",
+                                scale, p, card.CardTitle, c.Name + "/" + c.Text, c.Bottom, card.Height));
+                    }
+                }
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -314,6 +461,9 @@ namespace ViperConfig4
                 _pages[i] = new PageCanvasPanel { Dock = DockStyle.Fill, BackColor = UiTheme.Bg, AutoScroll = true, Visible = (i == 0) };
                 contentHost.Controls.Add(_pages[i]);
             }
+            _toastPill = new FluidToastPill();
+            contentHost.Controls.Add(_toastPill);
+            _toastPill.BringToFront();
 
             // === 2. 顶部沉浸式硬件 Hero 横幅 (Top, 84px，无卡通鼠标图，纯精致硬件遥测) ===
             var heroBar = new Panel { Dock = DockStyle.Top, Height = 84, BackColor = UiTheme.HeroMid };
@@ -370,20 +520,6 @@ namespace ViperConfig4
             };
 
             // 右侧工具按钮直接放在 heroBar 上并由 RelayoutHeroBar 动态定位（避免 Dock=Right 面板遮挡第 2 行 KPI）
-            _modeSwitch = new ModeSegmentedSwitch
-            {
-                Location = new Point(620, 12),
-                Size = new Size(148, 28),
-                ExpertMode = _expertMode
-            };
-            _modeSwitch.ModeChanged += (s, e) => {
-                _expertMode = _modeSwitch.ExpertMode;
-                ApplyExpertModeVisibility();
-                SetStatus(_expertMode
-                    ? L("已切换至「极客专家」模式：显示全部传感器 FPS、帧同步与寄存器选项。", "Switched to Expert Mode: all advanced sensor controls visible.")
-                    : L("已切换至「新手简洁」模式：自动隐藏高阶底层项，聚焦核心调校。", "Switched to Simple Mode: streamlined for quick setup."), UiTheme.Accent);
-            };
-
             _btnRefresh = MakeMiniBtn("刷新", new Point(774, 12), 46); _btnRefresh.Height = 28;
             _btnImport  = MakeMiniBtn("导入", new Point(824, 12), 46); _btnImport.Height = 28;
             _btnExport  = MakeMiniBtn("导出", new Point(874, 12), 46); _btnExport.Height = 28;
@@ -432,7 +568,7 @@ namespace ViperConfig4
             heroBar.Controls.AddRange(new Control[] {
                 _lblDeviceTitle, _cmbDevices, _lblFwBadge, _lblBatBadge,
                 _lblHookBadge, _lblHeroKpi,
-                _modeSwitch, _btnRefresh, _btnImport, _btnExport, _btnLang, _lblSafeHint
+                _btnRefresh, _btnImport, _btnExport, _btnLang, _lblSafeHint
             });
 
             // === 3. 底部现代状态栏 (Bottom, 52px) ===
@@ -489,17 +625,29 @@ namespace ViperConfig4
             var dockBar = new Panel { Dock = DockStyle.Left, Width = 82, BackColor = UiTheme.Side };
             _dockBar = dockBar;
             dockBar.Paint += (s, e) => {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var p = new Pen(UiTheme.Border, 1f))
-                    e.Graphics.DrawLine(p, dockBar.Width - 1, 0, dockBar.Width - 1, dockBar.Height);
+                    g.DrawLine(p, dockBar.Width - 1, 0, dockBar.Width - 1, dockBar.Height);
+                if (_dockIndicatorY >= 0f && _navBtns[0] != null)
+                {
+                    float indH = Math.Max(UiTheme.Sf(18f), _navBtns[0].Height * 0.56f);
+                    float indW = UiTheme.Sf(3.5f);
+                    float indY = _dockIndicatorY + (_navBtns[0].Height - indH) * 0.5f;
+                    using (var gp = UiTheme.RoundRect(new RectangleF(UiTheme.Sf(2.5f), indY, indW, indH), indW * 0.5f))
+                    using (var br = new SolidBrush(UiTheme.Accent))
+                        g.FillPath(br, gp);
+                }
             };
 
             // 顶部 V4 主题渐变品牌徽标
             var brandBadge = new Panel { Location = new Point(19, 14), Size = new Size(44, 44), BackColor = UiTheme.Side };
+            _dockBrandBadge = brandBadge;
             brandBadge.Paint += (s, e) => {
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                var r = new Rectangle(0, 0, 43, 43);
-                using (var gp = UiTheme.RoundRect(r, 12))
+                var r = new Rectangle(0, 0, Math.Max(16, brandBadge.Width - 1), Math.Max(16, brandBadge.Height - 1));
+                using (var gp = UiTheme.RoundRect(r, UiTheme.S(12)))
                 using (var lg = new LinearGradientBrush(r, UiTheme.Accent, UiTheme.Cyan, 135f))
                     g.FillPath(lg, gp);
                 using (var f = new Font("Segoe UI", 13.5f, FontStyle.Bold))
@@ -524,6 +672,7 @@ namespace ViperConfig4
 
             // 底部大号赞助栏目 + 错误日志入口
             var dockBot = new Panel { Dock = DockStyle.Bottom, Height = 104, BackColor = Color.Transparent };
+            _dockBot = dockBot;
             _btnSponsor = new Button
             {
                 Location = new Point(8, 4),
@@ -561,14 +710,22 @@ namespace ViperConfig4
             _titleBar.Paint += (s, e) => {
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                int th = _titleBar.Height;
+                int dotD = UiTheme.S(8);
+                int dotX = UiTheme.S(14);
                 using (var br = new SolidBrush(UiTheme.Accent))
-                    g.FillEllipse(br, 14, 12, 8, 8);
+                    g.FillEllipse(br, dotX, (th - dotD) / 2, dotD, dotD);
+                int titleX = dotX + dotD + UiTheme.S(8);
+                int titleW = UiTheme.S(110);
                 using (var f = new Font("Segoe UI", 8.8f, FontStyle.Bold))
-                    TextRenderer.DrawText(g, "ViperConfig 4", f, new Rectangle(28, 0, 110, 32), UiTheme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                {
+                    titleW = TextRenderer.MeasureText(g, "ViperConfig 4", f, new Size(int.MaxValue, th), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + UiTheme.S(6);
+                    TextRenderer.DrawText(g, "ViperConfig 4", f, new Rectangle(titleX, 0, titleW, th), UiTheme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                }
                 using (var fs = new Font("Segoe UI", 8.1f))
-                    TextRenderer.DrawText(g, "·  Razer Viper V4 Pro  " + ErrorReporter.APP_VERSION, fs, new Rectangle(124, 0, 260, 32), UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(g, "·  Razer Viper V4 Pro  " + ErrorReporter.APP_VERSION, fs, new Rectangle(titleX + titleW + UiTheme.S(4), 0, Math.Max(40, _titleBar.Width - titleX - titleW - UiTheme.S(150)), th), UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 using (var p = new Pen(UiTheme.Border, 1f))
-                    g.DrawLine(p, 0, _titleBar.Height - 1, _titleBar.Width, _titleBar.Height - 1);
+                    g.DrawLine(p, 0, th - 1, _titleBar.Width, th - 1);
             };
             _titleBar.MouseDown += (s, e) => {
                 if (e.Button == MouseButtons.Left && e.Clicks == 1)
@@ -580,6 +737,7 @@ namespace ViperConfig4
             _titleBar.DoubleClick += (s, e) => ToggleMaximizeWindow();
 
             var winBtnHost = new Panel { Dock = DockStyle.Right, Width = 132, BackColor = Color.Transparent };
+            _winBtnHost = winBtnHost;
             _btnWinMin = new WindowCaptionButton { ButtonKind = 0, Location = new Point(0, 0), Size = new Size(44, 31) };
             _btnWinMax = new WindowCaptionButton { ButtonKind = 1, Location = new Point(44, 0), Size = new Size(44, 31) };
             _btnWinClose = new WindowCaptionButton { ButtonKind = 2, Location = new Point(88, 0), Size = new Size(44, 31) };
@@ -698,8 +856,11 @@ namespace ViperConfig4
 
                 if (latest == null)
                 {
-                    _lblFwCheckResult.ForeColor = UiTheme.Warn;
-                    _lblFwCheckResult.Text = L("未在当前更新源中找到固件条目（请检查 patched\\firmware_manifest.json）。", "No firmware manifest found in patched\\ (generate via PatchBuilderV7.exe first).");
+                    bool hasRb = (_manifest != null && _manifest.Rollback != null && _manifest.Rollback.FileExists);
+                    _lblFwCheckResult.ForeColor = hasRb ? UiTheme.Accent : UiTheme.Warn;
+                    _lblFwCheckResult.Text = hasRb
+                        ? L("✓ 原厂无损回滚已就绪。如需升级，将雷蛇官方原厂更新器直接拖入窗口即可。", "✓ Stock rollback ready. Drag official stock updater here to upgrade.")
+                        : L("请将雷蛇官方原厂更新器 (v1.04.01_r1.exe) 直接拖入本窗口，或点击上方按钮选择文件一键更新。", "Drag official Razer stock updater (v1.04.01_r1.exe) here or click above to update.");
                 }
                 else if (_hasNewFirmware)
                 {
@@ -753,29 +914,206 @@ namespace ViperConfig4
             else { _lblFwSha.ForeColor = UiTheme.Err; _lblFwSha.Text = "✗ SHA-256 不匹配"; }
         }
 
+        void RunHardwareWhitelistCheck()
+        {
+            if (_previewMode)
+            {
+                MessageBox.Show(this,
+                    L("离线预览模式下无法探测真实 USB 硬件。\n\n", "Preview mode cannot probe live USB hardware.\n\n") +
+                    (_zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN),
+                    L("原厂硬件白名单校验", "Hardware Whitelist Check"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            SetStatus(L("正在执行原厂正品 Viper V4 Pro 硬件完整性校验...", "Running genuine Viper V4 Pro hardware integrity check..."), UiTheme.Cyan);
+            Application.DoEvents();
+            var wl = ViperTransport.VerifyGenuineHardwareForFlashing(_zh);
+            SetStatus(wl.Headline, wl.Passed ? UiTheme.Accent : UiTheme.Err);
+            MessageBox.Show(this, wl.BuildReportText(_zh),
+                wl.Passed ? L("原厂硬件白名单校验通过", "Hardware Whitelist Passed") : L("⛔ 原厂硬件白名单拦截警告", "⛔ Hardware Whitelist Blocked"),
+                MessageBoxButtons.OK, wl.Passed ? MessageBoxIcon.Information : MessageBoxIcon.Error);
+        }
+
+        bool EnsureHardwareWhitelistForFlashing(string actionZh, string actionEn, out V4HardwareWhitelistResult wl)
+        {
+            SetStatus(L("刷机前强制执行原厂正品硬件完整性校验...", "Verifying genuine hardware integrity before flashing..."), UiTheme.Cyan);
+            Application.DoEvents();
+            wl = ViperTransport.VerifyGenuineHardwareForFlashing(_zh);
+            if (!wl.Passed)
+            {
+                SetStatus(L("⛔ 原厂硬件白名单校验未通过，已拒绝", "⛔ Hardware whitelist failed — blocked ") + L(actionZh, actionEn), UiTheme.Err);
+                MessageBox.Show(this, wl.BuildReportText(_zh),
+                    L("⛔ 原厂硬件白名单拦截（拒绝刷入）", "⛔ Hardware Whitelist Blocked"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            if (wl.HasWirelessDonglePlugged)
+            {
+                SetStatus(L("⛔ 检测到 0x00E6 无线接收器仍在连接，请先拔掉接收器后再操作！", "⛔ 0x00E6 wireless dongle is still plugged in — unplug it first!"), UiTheme.Err);
+                MessageBox.Show(this,
+                    L("安全红线拦截：检测到 Viper V4 Pro 无线接收器 (0x00E6) 仍插在电脑上！\n\n请先彻底拔掉无线接收器，仅保留鼠标 USB 有线直连 (0x00E5)，再继续刷写固件。\n\n",
+                      "Safety Block: Wireless dongle (0x00E6) is still plugged in!\n\nPlease unplug the wireless dongle and keep ONLY the USB cable (0x00E5) connected before flashing.\n\n") +
+                    (_zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN),
+                    L("请先拔掉无线接收器", "Unplug Wireless Dongle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            return true;
+        }
+
+        void RunImportStockAndBuildVfw() { RunImportStockAndBuildVfw(null); }
+
+        void RunImportStockAndBuildVfw(string droppedStockPath)
+        {
+            if (_previewMode)
+            {
+                SetStatus(L("离线预览模式下不执行刷机。", "Disabled in preview mode."), UiTheme.Warn);
+                return;
+            }
+            string stockPath = droppedStockPath;
+            if (string.IsNullOrEmpty(stockPath) || !File.Exists(stockPath))
+            {
+                using (var ofd = new OpenFileDialog
+                {
+                    Title = L("请选择或直接拖入雷蛇官网下载的 V4 Pro 原厂更新器 (v1.04.01_r1.exe)", "Select or Drag Official Razer V4 Pro Stock Updater (v1.04.01_r1.exe)"),
+                    Filter = "Razer Stock Updater (*.exe)|*.exe|All Files (*.*)|*.*"
+                })
+                {
+                    if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                    stockPath = ofd.FileName;
+                }
+            }
+
+            V4HardwareWhitelistResult wl;
+            if (!EnsureHardwareWhitelistForFlashing("固件更新", "firmware update", out wl)) return;
+
+            string rbDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "patched");
+            SetStatus(L("硬件校验通过，正在准备固件更新程序...", "Hardware verified, preparing firmware updater..."), UiTheme.Cyan);
+            Application.DoEvents();
+            string pickedStock = stockPath;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
+                string tmpFlash = null;
+                string rbVfw = null;
+                Exception buildEx = null;
+                try
+                {
+                    V4EmbeddedPatchBuilder.BuildOneShotFlashAndSealRollback(pickedStock, rbDir, out tmpFlash, out rbVfw);
+                }
+                catch (Exception ex) { buildEx = ex; }
+
+                try
+                {
+                    if (IsDisposed || !IsHandleCreated)
+                    {
+                        if (!string.IsNullOrEmpty(tmpFlash)) FirmwareManager.ShredAndDeleteFile(tmpFlash);
+                        return;
+                    }
+                    BeginInvoke((Action)(() => {
+                        if (buildEx != null)
+                        {
+                            ErrorReporter.LogError("RunImportStockAndBuildVfw", buildEx);
+                            SetStatus("✗ " + buildEx.Message, UiTheme.Err);
+                            MessageBox.Show(this, L("准备固件更新失败：\n\n", "Failed preparing firmware update:\n\n") + buildEx.Message,
+                                L("准备失败", "Prepare Failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            return;
+                        }
+                        CheckFirmwareUpdates(true);
+                        string err;
+                        if (FirmwareManager.LaunchOneShotTempUpdaterAndShred(tmpFlash, (exitCode, elapsedSec) => {
+                            try
+                            {
+                                ErrorReporter.Log("INFO", string.Format("V4 one-shot updater exited: code={0}, elapsed={1:F1}s", exitCode, elapsedSec));
+                                if (!IsDisposed && IsHandleCreated)
+                                {
+                                    BeginInvoke((Action)(() => {
+                                        CheckFirmwareUpdates(true);
+                                        if (exitCode != 0 || elapsedSec < 2.5)
+                                            SetStatus(string.Format(L("⚠ 更新程序提前退出（耗时 {0:F1}s，退出码 {1}），固件可能尚未写入，请重试。", "⚠ Updater exited early ({0:F1}s, code {1}). Firmware may not be flashed."), elapsedSec, exitCode), UiTheme.Warn);
+                                        else
+                                            SetStatus(L("✓ 固件更新流程已结束！请拔线将底部开关拨 OFF 断电 ≥ 5 秒后重启鼠标。", "✓ Firmware update finished! Power-cycle mouse OFF >= 5s."), UiTheme.Accent);
+                                    }));
+                                }
+                            }
+                            catch { }
+                        }, out err))
+                        {
+                            SetStatus(L("✓ 已启动固件更新程序，请按向导完成更新；完成后请拔线断电 ≥ 5 秒再开机。", "✓ Firmware updater launched. Power-cycle OFF >= 5s after completion."), UiTheme.Accent);
+                        }
+                        else
+                        {
+                            SetStatus("✗ " + err, UiTheme.Err);
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
         void RunSelectedFirmwareUpdate()
         {
-            if (_previewMode) { SetStatus("离线预览模式下不执行刷写。", UiTheme.Warn); return; }
+            if (_previewMode) { SetStatus(L("离线预览模式下不执行刷写。", "Flashing disabled in preview mode."), UiTheme.Warn); return; }
             var rel = _cmbReleases.SelectedItem as FirmwareRelease;
-            if (rel == null) return;
-            if (_snap.Connected && _snap.Pid == 0x00E6)
+            if (rel == null || !rel.FileExists)
             {
-                if (MessageBox.Show("当前检测到的是无线接收器 (00E6)。刷写鼠标固件 (Suit2) 需要先用 USB 数据线直连鼠标 (00E5)。\n\n确认你已插上 USB 线后再继续启动更新器吗？",
-                    "请先切换 USB 有线连接", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                RunImportStockAndBuildVfw();
+                return;
             }
-            string cur = _snap.Connected ? _snap.FirmwareVersion : "未知";
-            if (_snap.Connected && FirmwareManager.CompareVersion(rel.Version, cur) <= 0)
+
+            V4HardwareWhitelistResult wl;
+            if (!EnsureHardwareWhitelistForFlashing("启动更新器", "launching updater", out wl)) return;
+
+            string cur = _snap.Connected ? _snap.FirmwareVersion : wl.DetectedFw;
+            if (!string.IsNullOrEmpty(cur) && cur != "未知" && FirmwareManager.CompareVersion(rel.Version, cur) <= 0)
             {
-                if (MessageBox.Show(string.Format("当前鼠标固件已是 {0}，不低于所选版本 {1}。\n（雷蛇更新器仅允许刷入高于当前版本的固件；如需降级请先点「撤销更新」回滚原厂 1.04.01，再升级目标版本。）\n\n仍要启动更新器吗？", cur, rel.Version),
-                    "版本提示", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+                if (MessageBox.Show(string.Format(L("当前鼠标固件已是 {0}，不低于所选版本 {1}。\n（雷蛇更新器仅允许刷入高于当前版本的固件；如需降级请先点「撤销更新」回滚原厂 1.04.01，再升级目标版本。）\n\n仍要启动更新器吗？",
+                    "Current mouse FW ({0}) is not older than {1}. Continue launching updater anyway?"), cur, rel.Version),
+                    L("版本提示", "Version Notice"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             }
             string notes = string.Join("\n• ", rel.Notes);
-            if (MessageBox.Show(string.Format("确认更新至 {0}？\n\n更新内容：\n• {1}\n\n刷写期间请保持 USB 有线连接切勿拔线，完成后点右上角「刷新」即可查看新版本。", rel.Title, notes),
-                "确认固件更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (MessageBox.Show(string.Format(L("✓ 原厂正品 7 项硬件白名单校验已通过（固件 v{2} · 序列号 {3}）！\n\n确认更新至 {0}？\n\n更新内容：\n• {1}\n\n{4}\n\n刷写期间请保持 USB 有线连接切勿拔线，完成后请拔线断电 ≥ 5 秒重启。",
+                "✓ 7-point genuine hardware whitelist passed (FW v{2} · SN {3})!\n\nFlash {0}?\n\nNotes:\n• {1}\n\n{4}"),
+                rel.Title, notes, wl.DetectedFw, wl.DetectedSerialMasked, _zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN),
+                L("确认固件更新", "Confirm Firmware Update"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
             string err;
-            if (FirmwareManager.LaunchUpdaterElevated(rel, out err))
-                SetStatus("✓ 已校验 SHA-256 并启动固件更新器 " + rel.Version + "，请在向导完成后点击「刷新」。", UiTheme.Accent);
+            string targetVer = rel.Version;
+            if (FirmwareManager.LaunchUpdaterElevated(rel, (isCustomFw, exitCode, elapsedSec, srcPath) => {
+                if (!isCustomFw) return;
+                System.Threading.Thread.Sleep(1500);
+                bool upgraded = false;
+                try
+                {
+                    var devs = ViperTransport.Discover();
+                    for (int di = 0; di < devs.Count; di++)
+                    {
+                        using (var tr = new ViperTransport())
+                        {
+                            if (!tr.Open(devs[di])) continue;
+                            byte[] o87;
+                            if (tr.MouseCmd(0, 0x87, new byte[4], 4, out o87))
+                            {
+                                string curV = string.Format("{0}.{1:D2}.{2:D2}", o87[0], o87[1], o87[2]);
+                                if (FirmwareManager.CompareVersion(curV, targetVer) >= 0) { upgraded = true; break; }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                bool shouldPurge = upgraded || (exitCode == 0 && elapsedSec >= 12.0);
+                int purged = shouldPurge ? FirmwareManager.DeleteCustomFirmwareKeepRollback(srcPath) : 0;
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)(() => {
+                            CheckFirmwareUpdates(true);
+                            SetStatus(L("✓ 固件更新程序已关闭，请拔线断电 ≥ 5 秒后重启鼠标并点「刷新」。", "✓ Updater closed. Power-cycle mouse OFF >= 5s and click Scan."), UiTheme.Accent);
+                        }));
+                    }
+                }
+                catch { }
+            }, out err))
+                SetStatus(L("✓ 已启动固件更新程序 " + rel.Version + "，请在向导完成后点击「刷新」。", "✓ Updater launched."), UiTheme.Accent);
             else
                 SetStatus("✗ " + err, UiTheme.Err);
         }
@@ -789,14 +1127,8 @@ namespace ViperConfig4
                 return;
             }
             var rb = _manifest.Rollback;
-            if (_snap.Connected && _snap.Pid == 0x00E6)
-            {
-                if (MessageBox.Show(L(
-                        "当前为无线连接 (00E6)。撤销更新/回滚原厂固件请先插上 USB 数据线直连鼠标 (00E5)。\n\n确认已插好 USB 线并继续吗？",
-                        "Wireless dongle (00E6) detected. Connect the mouse via USB cable (00E5) before rolling back.\n\nContinue anyway?"),
-                    L("请先切换 USB 有线连接", "Switch to USB Wired Connection"),
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-            }
+            V4HardwareWhitelistResult wl;
+            if (!EnsureHardwareWhitelistForFlashing("启动原厂回滚更新器", "launching rollback updater", out wl)) return;
             string notes = string.Join("\n• ", rb.Notes);
             if (MessageBox.Show(string.Format(L(
                     "确认「撤销更新」并将鼠标无损回滚至原厂固件 v{0}？\n\n" +
@@ -850,7 +1182,22 @@ namespace ViperConfig4
             }
 
             string err;
-            if (FirmwareManager.LaunchUpdaterElevated(rb, out err))
+            if (FirmwareManager.LaunchUpdaterElevated(rb, (isCustomFw, exitCode, elapsedSec, srcPath) => {
+                try
+                {
+                    ErrorReporter.Log("INFO", string.Format("V4 rollback updater exited: code={0}, elapsed={1:F1}s", exitCode, elapsedSec));
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)(() => {
+                            if (exitCode != 0 || elapsedSec < 2.5)
+                                SetStatus(string.Format(L("⚠ 回滚程序提前退出（耗时 {0:F1}s，退出码 {1}），请重试。", "⚠ Rollback updater exited early ({0:F1}s, code {1})."), elapsedSec, exitCode), UiTheme.Warn);
+                            else
+                                SetStatus(L("✓ 原厂回滚流程已结束！请拔线断电 ≥ 5 秒重启后再点「刷新」核对版本号。", "✓ Stock rollback finished! Power-cycle OFF >= 5s then click Scan."), UiTheme.Accent);
+                        }));
+                    }
+                }
+                catch { }
+            }, out err))
                 SetStatus(L("✓ 已校验 SHA-256 并启动原厂回滚更新器，刷完建议断电 5 秒以上重启后再点「刷新」。", "✓ SHA-256 verified and stock rollback updater launched. Power-cycle OFF 5+ seconds after flashing."), UiTheme.Warn);
             else
                 SetStatus("✗ " + err, UiTheme.Err);
@@ -879,6 +1226,8 @@ namespace ViperConfig4
         {
             if (_previewMode) { SetStatus(L("离线预览模式下不执行刷写。", "Disabled in preview mode."), UiTheme.Warn); return; }
             if (_presetBusy) return;
+            V4HardwareWhitelistResult wl;
+            if (!EnsureHardwareWhitelistForFlashing("回到上一正式版固件", "returning to previous stable FW", out wl)) return;
             CheckFirmwareUpdates(true);
             RefreshDevices(true);
 
@@ -1042,9 +1391,218 @@ namespace ViperConfig4
             if (idx >= 0 && idx < PAGE_COUNT) SwitchTab(idx);
         }
 
+        void FinishPageSlideAnimation()
+        {
+            FluidMotion.Cancel(_pageAnimKey);
+            if (_pageAnimTab >= 0 && _pageAnimTab < PAGE_COUNT && _pages[_pageAnimTab] != null && _pageCascade.Count > 0)
+            {
+                var p = _pages[_pageAnimTab];
+                p.SuspendLayout();
+                for (int i = 0; i < _pageCascade.Count; i++)
+                {
+                    var it = _pageCascade[i];
+                    if (it.Ctrl != null && !it.Ctrl.IsDisposed) it.Ctrl.Top = it.BaseTop;
+                }
+                p.ResumeLayout(false);
+            }
+            _pageCascade.Clear();
+            _pageAnimTab = -1;
+            _pageAnimElapsed = 0f;
+        }
+
+        void StartPageCascadeAnimation(int idx)
+        {
+            FinishPageSlideAnimation();
+            if (idx < 0 || idx >= PAGE_COUNT || _pages[idx] == null) return;
+            var p = _pages[idx];
+            var list = new List<Control>();
+            foreach (Control c in p.Controls) if (c.Visible) list.Add(c);
+            if (list.Count == 0) return;
+            list.Sort((a, b) => a.Top != b.Top ? a.Top.CompareTo(b.Top) : a.Left.CompareTo(b.Left));
+
+            int startOff = UiTheme.S(22);
+            _pageAnimTab = idx;
+            _pageAnimElapsed = 0f;
+            p.SuspendLayout();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var c = list[i];
+                var item = new CascadeCardAnim
+                {
+                    Ctrl = c,
+                    BaseTop = c.Top,
+                    Delay = Math.Min(i, 6) * 0.026f,
+                    Offset = startOff,
+                    Vel = 0f
+                };
+                c.Top = item.BaseTop + startOff;
+                _pageCascade.Add(item);
+            }
+            p.ResumeLayout(false);
+
+            FluidMotion.Run(_pageAnimKey, dt => {
+                if (IsDisposed || _pageAnimTab != idx || _pages[idx] == null || !UiTheme.AnimationsEnabled)
+                {
+                    FinishPageSlideAnimation();
+                    return false;
+                }
+                _pageAnimElapsed += dt;
+                bool anyMoving = false;
+                p.SuspendLayout();
+                for (int i = 0; i < _pageCascade.Count; i++)
+                {
+                    var it = _pageCascade[i];
+                    if (it.Ctrl == null || it.Ctrl.IsDisposed) continue;
+                    if (_pageAnimElapsed < it.Delay) { anyMoving = true; continue; }
+                    bool m = FluidMotion.StepSpring(ref it.Offset, ref it.Vel, 0f, 360f, 26f, dt, 0.35f, 1.8f);
+                    int targetTop = it.BaseTop + (int)Math.Round(it.Offset);
+                    if (it.Ctrl.Top != targetTop) it.Ctrl.Top = targetTop;
+                    if (m) anyMoving = true;
+                }
+                p.ResumeLayout(false);
+                if (!anyMoving) { FinishPageSlideAnimation(); return false; }
+                return true;
+            });
+        }
+
+        void AnimateResetWindowBounds()
+        {
+            WindowState = FormWindowState.Normal;
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            if (wa.Width < 400 || wa.Height < 300) wa = Screen.PrimaryScreen.WorkingArea;
+            int minW = Math.Min(Math.Max(640, wa.Width - 24), UiTheme.S(760));
+            int minH = Math.Min(Math.Max(460, wa.Height - 24), UiTheme.S(520));
+            int targetW = Math.Max(minW, Math.Min(wa.Width - 16, Math.Min((int)(wa.Width * 0.88), UiTheme.S(1220))));
+            int targetH = Math.Max(minH, Math.Min(wa.Height - 16, Math.Min((int)(wa.Height * 0.88), UiTheme.S(780))));
+            int targetX = wa.Left + (wa.Width - targetW) / 2;
+            int targetY = wa.Top + (wa.Height - targetH) / 2;
+            var targetRect = new Rectangle(targetX, targetY, targetW, targetH);
+
+            if (!UiTheme.AnimationsEnabled || _previewMode || !IsHandleCreated)
+            {
+                Bounds = targetRect;
+                _prefs.WinWidth = Width; _prefs.WinHeight = Height; _prefs.Save();
+                DoResponsiveRelayout(false);
+                return;
+            }
+            _winAnimFrom = Bounds;
+            _winAnimTo = targetRect;
+            _winAnimSw.Restart();
+            _inSizeMove = true;
+            _winBoundsAnimTimer.Start();
+        }
+
+        void StepWindowBoundsAnimation()
+        {
+            double t = _winAnimSw.ElapsedMilliseconds / 240.0;
+            if (t >= 1.0 || !UiTheme.AnimationsEnabled)
+            {
+                _winBoundsAnimTimer.Stop();
+                _inSizeMove = false;
+                Bounds = _winAnimTo;
+                _prefs.WinWidth = Width; _prefs.WinHeight = Height; _prefs.Save();
+                DoResponsiveRelayout(false);
+                if (_rawWallpaper != null) RebuildWallpaperCache();
+                return;
+            }
+            double ease = 1.0 - Math.Pow(1.0 - t, 3.0);
+            int x = _winAnimFrom.X + (int)Math.Round((_winAnimTo.X - _winAnimFrom.X) * ease);
+            int y = _winAnimFrom.Y + (int)Math.Round((_winAnimTo.Y - _winAnimFrom.Y) * ease);
+            int w = _winAnimFrom.Width + (int)Math.Round((_winAnimTo.Width - _winAnimFrom.Width) * ease);
+            int h = _winAnimFrom.Height + (int)Math.Round((_winAnimTo.Height - _winAnimFrom.Height) * ease);
+            Bounds = new Rectangle(x, y, w, h);
+            DoResponsiveRelayout(true);
+        }
+
+        void SyncAnimAndVerifyUi()
+        {
+            bool prev = _loadingUi;
+            _loadingUi = true;
+            try
+            {
+                if (_tglUiAnim != null) _tglUiAnim.SetCheckedSilent(_prefs == null || _prefs.EnableUiAnimations);
+                if (_lblVerifiedDevInfo != null)
+                {
+                    int cnt = _prefs != null ? _prefs.VerifiedDeviceCount() : 0;
+                    _lblVerifiedDevInfo.Text = string.Format(
+                        L("新机原厂硬件验证保护：已认证 {0} 台正品设备（换新机将自动触发强制验证）",
+                          "Genuine Hardware Gate: {0} verified mouse(s) remembered (new mouse triggers mandatory check)"), cnt);
+                }
+            }
+            finally { _loadingUi = prev; }
+        }
+
+        void CheckRuntimeNewDeviceGate()
+        {
+            if (_previewMode || _runtimeGateShowing || _snap == null || !_snap.Connected) return;
+            string fp = _snap.DeviceFingerprint;
+            if (!string.IsNullOrEmpty(fp) && _prefs != null && _prefs.IsDeviceVerified(fp)) return;
+
+            // ★ 解决无线切回左右脑互搏死循环：
+            // 无线接收器 (0x00E6) 下 00:82 可能不透传鼠标本体序列号或返回接收器序列号；
+            // 若本机已通过有线原厂正品认证，无线模式验证当前鼠标非异常传感器即静默放行；有线模式 (0x00E5) 仍严格逐台核对序列号！
+            if (_snap.Pid != 0x00E5 && _prefs != null && _prefs.HasAnyVerifiedDevice())
+            {
+                bool chipBad = (_snap.HookActive && _snap.Sensor != null && _snap.Sensor.Valid &&
+                    _snap.Sensor.LiveSpiRead && _snap.Sensor.ProductId != 0 && _snap.Sensor.ProductId != 0x5A);
+                if (!chipBad)
+                {
+                    if (!string.IsNullOrEmpty(fp))
+                    {
+                        _prefs.AddVerifiedDevice(fp);
+                        _prefs.Save();
+                    }
+                    return;
+                }
+            }
+
+            _runtimeGateShowing = true;
+            try
+            {
+                using (var dlg = new HardwareGateDialog(
+                    "ViperConfig 4",
+                    "Razer Viper V4 Pro",
+                    "PID=0x00E5",
+                    _zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN,
+                    _zh,
+                    true,
+                    "ViperConfig4.app_icon.png",
+                    () => {
+                        var wl = ViperTransport.VerifyGenuineHardwareForFlashing(_zh);
+                        return new HardwareGateCheckResult
+                        {
+                            Passed = wl.Passed,
+                            HasWirelessDonglePlugged = wl.HasWirelessDonglePlugged,
+                            DeviceHash = wl.DetectedDeviceHash,
+                            Headline = wl.Headline,
+                            ReportText = wl.BuildReportText(_zh)
+                        };
+                    }))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.VerifiedDeviceHash))
+                    {
+                        _prefs.AddVerifiedDevice(dlg.VerifiedDeviceHash);
+                        _prefs.Save();
+                        SyncAnimAndVerifyUi();
+                        SetStatus(L("✓ 新接入鼠标已通过原厂正品硬件白名单验证！", "✓ New mouse verified against genuine hardware whitelist!"), UiTheme.Accent);
+                    }
+                    else
+                    {
+                        _forceRealExit = true;
+                        Close();
+                    }
+                }
+            }
+            finally { _runtimeGateShowing = false; }
+        }
+
         void SwitchTab(int idx)
         {
             if (idx < 0 || idx >= PAGE_COUNT) return;
+            FinishPageSlideAnimation();
+            if (_currentTab >= 0 && _currentTab < PAGE_COUNT && _pages[_currentTab] != null)
+                _pages[_currentTab].CancelSmoothScroll();
+            bool tabChanged = (_currentTab != idx);
             _currentTab = idx;
             for (int i = 0; i < PAGE_COUNT; i++)
             {
@@ -1052,8 +1610,35 @@ namespace ViperConfig4
                 _navBtns[i].IsActive = (i == idx);
                 _navBtns[i].Invalidate();
             }
+            if (_navBtns[idx] != null)
+            {
+                _dockIndicatorTargetY = _navBtns[idx].Top;
+                if (_dockIndicatorY < 0f || !UiTheme.AnimationsEnabled || !IsHandleCreated)
+                {
+                    FluidMotion.Cancel(_dockAnimKey);
+                    _dockIndicatorY = _dockIndicatorTargetY;
+                    _dockIndicatorVel = 0f;
+                    if (_dockBar != null) _dockBar.Invalidate();
+                }
+                else
+                {
+                    FluidMotion.Run(_dockAnimKey, dt => {
+                        if (IsDisposed || _dockBar == null || _dockBar.IsDisposed) return false;
+                        bool m = FluidMotion.StepSpring(ref _dockIndicatorY, ref _dockIndicatorVel, _dockIndicatorTargetY, 390f, 26f, dt, 0.35f, 1.5f);
+                        _dockBar.Invalidate();
+                        return m;
+                    });
+                }
+            }
+            DoResponsiveRelayout(true);
+            if (_layoutPendingAllPages) DoResponsiveRelayout(false);
             _btnApply.Visible = (idx <= 3);
             if (idx == 5 && _manifest == null) CheckFirmwareUpdates(true);
+
+            if (tabChanged && UiTheme.AnimationsEnabled && !_previewMode && IsHandleCreated && Visible)
+            {
+                StartPageCascadeAnimation(idx);
+            }
         }
 
         void ApplyLanguage()
@@ -1068,12 +1653,6 @@ namespace ViperConfig4
                 _navBtns[i].ShowDot = (i == 5 && _hasNewFirmware);
                 _navBtns[i].Invalidate();
                 _tips.SetToolTip(_navBtns[i], _zh ? tipsZh[i] : tipsEn[i]);
-            }
-            if (_modeSwitch != null)
-            {
-                _modeSwitch.LeftText = _zh ? "新手简洁" : "Simple";
-                _modeSwitch.RightText = _zh ? "极客专家" : "Expert";
-                _modeSwitch.Invalidate();
             }
             _btnRefresh.Text = _zh ? "刷新" : "Scan";
             _btnImport.Text  = _zh ? "导入" : "Load";
@@ -1117,6 +1696,9 @@ namespace ViperConfig4
                 CheckFirmwareUpdates(true);
                 RefreshAdaptiveAccentAndApply(false);
                 SyncWindowsEppUi();
+                SyncTrayAndStartupUi();
+                SyncAnimAndVerifyUi();
+                RebuildTrayContextMenu();
                 SwitchTab(cur);
                 DoResponsiveRelayout();
             }
@@ -1134,294 +1716,267 @@ namespace ViperConfig4
         {
             if (lbl == null) return;
             Size sz = MeasureTextSize(lbl.Text, lbl.Font);
-            int w = sz.Width + lbl.Padding.Horizontal + 10;
-            int h = Math.Max(24, sz.Height + lbl.Padding.Vertical + 2);
+            int ph = UiTheme.S(8), pv = UiTheme.S(3);
+            lbl.Padding = new Padding(ph, pv, ph, pv);
+            int w = sz.Width + ph * 2 + UiTheme.S(10);
+            int h = Math.Max(UiTheme.S(24), sz.Height + pv * 2 + UiTheme.S(2));
             lbl.Size = new Size(w, h);
+        }
+
+        void RelayoutChrome()
+        {
+            int tbH = Math.Max(UiTheme.S(34), MeasureTextSize("ViperConfig 4", Font).Height + UiTheme.S(12));
+            if (_titleBar != null) _titleBar.Height = tbH;
+            int wbW = UiTheme.S(44);
+            if (_winBtnHost != null) _winBtnHost.Width = wbW * 3;
+            if (_btnWinMin != null) _btnWinMin.SetBounds(0, 0, wbW, tbH - 1);
+            if (_btnWinMax != null) _btnWinMax.SetBounds(wbW, 0, wbW, tbH - 1);
+            if (_btnWinClose != null) _btnWinClose.SetBounds(wbW * 2, 0, wbW, tbH - 1);
+
+            int dockW = UiTheme.S(82);
+            if (_dockBar != null)
+            {
+                _dockBar.Width = dockW;
+                int padX = UiTheme.S(9);
+                int itemW = Math.Max(UiTheme.S(54), dockW - padX * 2);
+                int badgeSz = Math.Min(itemW, UiTheme.S(44));
+                int botH = UiTheme.S(96);
+                if (_dockBot != null)
+                {
+                    _dockBot.Height = botH;
+                    int sH = UiTheme.S(52), logH = UiTheme.S(28);
+                    if (_btnSponsor != null) _btnSponsor.SetBounds(padX, UiTheme.S(4), itemW, sH);
+                    if (_btnBugReport != null) _btnBugReport.SetBounds(padX, UiTheme.S(4) + sH + UiTheme.S(6), itemW, logH);
+                }
+                if (_dockBrandBadge != null) _dockBrandBadge.SetBounds((dockW - badgeSz) / 2, UiTheme.S(12), badgeSz, badgeSz);
+                int navStartY = UiTheme.S(12) + badgeSz + UiTheme.S(12);
+                int availNavH = Math.Max(PAGE_COUNT * UiTheme.S(34), _dockBar.ClientSize.Height - navStartY - botH - UiTheme.S(6));
+                int step = Math.Min(UiTheme.S(52), Math.Max(UiTheme.S(36), availNavH / PAGE_COUNT));
+                int btnH = Math.Max(UiTheme.S(32), step - UiTheme.S(5));
+                for (int i = 0; i < PAGE_COUNT; i++)
+                    if (_navBtns[i] != null) _navBtns[i].SetBounds(padX, navStartY + i * step, itemW, btnH);
+            }
+
+            int botBarH = Math.Max(UiTheme.S(52), MeasureTextSize("应用当前页修改", _btnApply != null ? _btnApply.Font : Font).Height + UiTheme.S(24));
+            if (_botBar != null) _botBar.Height = botBarH;
+            int bH = Math.Max(UiTheme.S(34), botBarH - UiTheme.S(18));
+            int bY = (botBarH - bH) / 2;
+            int undoW = (_btnUndo != null) ? Math.Max(UiTheme.S(82), MeasureTextSize(_btnUndo.Text, _btnUndo.Font).Width + UiTheme.S(20)) : UiTheme.S(84);
+            int redoW = (_btnRedo != null) ? Math.Max(UiTheme.S(82), MeasureTextSize(_btnRedo.Text, _btnRedo.Font).Width + UiTheme.S(20)) : UiTheme.S(84);
+            int appW  = (_btnApply != null) ? Math.Max(UiTheme.S(172), MeasureTextSize("● 保存修改 (Ctrl+S)", _btnApply.Font).Width + UiTheme.S(28)) : UiTheme.S(176);
+            int gap = UiTheme.S(8);
+            int wrapW = gap + undoW + gap + redoW + gap + appW + UiTheme.S(14);
+            if (_applyWrap != null) _applyWrap.Width = wrapW;
+            if (_btnUndo != null) _btnUndo.SetBounds(gap, bY, undoW, bH);
+            if (_btnRedo != null) _btnRedo.SetBounds(gap + undoW + gap, bY, redoW, bH);
+            if (_btnApply != null) _btnApply.SetBounds(gap + undoW + gap + redoW + gap, bY, appW, bH);
+
+            if (_contentHost != null) _contentHost.Padding = new Padding(UiTheme.S(18), UiTheme.S(14), UiTheme.S(18), UiTheme.S(10));
         }
 
         void RelayoutHeroBar()
         {
             if (_heroBar == null || IsDisposed) return;
             int heroW = _heroBar.ClientSize.Width;
-            if (heroW < 400) return;
+            if (heroW < 300) return;
 
-            float scale = _dpiScale > 0.5f ? _dpiScale : 1.0f;
-            int topPad = 10;
-            int rowGap = 8;
-
-            // 先按当前 DPI 精确测量徽章与第 1 行按钮高度
             SizeBadge(_lblFwBadge);
             SizeBadge(_lblBatBadge);
             SizeBadge(_lblHookBadge);
 
-            int btnTextH = (_btnRefresh != null) ? MeasureTextSize(_btnRefresh.Text, _btnRefresh.Font).Height : 16;
-            int row1H = Math.Max(30, btnTextH + 12);
+            int padX = UiTheme.S(16), topPad = UiTheme.S(10), rowGap = UiTheme.S(8);
+            int btnTextH = (_btnRefresh != null) ? MeasureTextSize(_btnRefresh.Text, _btnRefresh.Font).Height : UiTheme.S(16);
+            int row1H = Math.Max(UiTheme.S(30), btnTextH + UiTheme.S(12));
             if (_cmbDevices != null && _cmbDevices.Height > row1H) row1H = _cmbDevices.Height;
-            int badgeH = Math.Max(24, Math.Max(_lblFwBadge != null ? _lblFwBadge.Height : 24,
-                Math.Max(_lblBatBadge != null ? _lblBatBadge.Height : 24, _lblHookBadge != null ? _lblHookBadge.Height : 24)));
-            int kpiH = (_lblHeroKpi != null) ? Math.Max(22, MeasureTextSize("DPI: 1600 固件 v1.09.00", _lblHeroKpi.Font).Height + 4) : 22;
+            int badgeH = Math.Max(UiTheme.S(24), Math.Max(_lblFwBadge != null ? _lblFwBadge.Height : 0,
+                Math.Max(_lblBatBadge != null ? _lblBatBadge.Height : 0, _lblHookBadge != null ? _lblHookBadge.Height : 0)));
+            int kpiH = (_lblHeroKpi != null) ? Math.Max(UiTheme.S(22), MeasureTextSize("DPI: 1600 固件 v1.13.00", _lblHeroKpi.Font).Height + UiTheme.S(4)) : UiTheme.S(22);
             int row2H = Math.Max(badgeH, kpiH);
 
-            // 1. 第 1 行右侧工具组：全部按文字实测宽度排布，杜绝 125%/150% 缩放挤压按钮文字
-            int rightEdge = heroW - 14;
-            int catSize = (heroW < (int)(1040 * scale)) ? Math.Min(40, row1H + 4) : Math.Min(48, row1H + 12);
+            int rightEdge = heroW - UiTheme.S(14);
             if (_pbCat != null)
             {
-                _pbCat.Size = new Size(catSize, catSize);
-                _pbCat.Left = rightEdge - catSize;
-                _pbCat.Top = topPad + Math.Max(0, (row1H - catSize) / 2);
-                rightEdge = _pbCat.Left - 8;
+                int catSz = Math.Min(UiTheme.S(46), row1H + UiTheme.S(10));
+                _pbCat.SetBounds(rightEdge - catSz, topPad, catSz, catSz);
+                rightEdge = _pbCat.Left - UiTheme.S(8);
             }
 
-            int btnGap = 4;
-            int curR = rightEdge;
-            if (_btnLang != null)
-            {
-                int w = Math.Max(36, MeasureTextSize(_btnLang.Text, _btnLang.Font).Width + 16);
-                _btnLang.Size = new Size(w, row1H);
-                _btnLang.Location = new Point(curR - w, topPad);
-                curR = _btnLang.Left - btnGap;
-            }
-            if (_btnExport != null)
-            {
-                int w = Math.Max(44, MeasureTextSize(_btnExport.Text, _btnExport.Font).Width + 16);
-                _btnExport.Size = new Size(w, row1H);
-                _btnExport.Location = new Point(curR - w, topPad);
-                curR = _btnExport.Left - btnGap;
-            }
-            if (_btnImport != null)
-            {
-                int w = Math.Max(44, MeasureTextSize(_btnImport.Text, _btnImport.Font).Width + 16);
-                _btnImport.Size = new Size(w, row1H);
-                _btnImport.Location = new Point(curR - w, topPad);
-                curR = _btnImport.Left - btnGap;
-            }
-            if (_btnRefresh != null)
-            {
-                int w = Math.Max(44, MeasureTextSize(_btnRefresh.Text, _btnRefresh.Font).Width + 16);
-                _btnRefresh.Size = new Size(w, row1H);
-                _btnRefresh.Location = new Point(curR - w, topPad);
-                curR = _btnRefresh.Left - 6;
-            }
-            if (_modeSwitch != null)
-            {
-                bool tightSwitch = heroW < (int)(1040 * scale);
-                _modeSwitch.LeftText = _zh ? (tightSwitch ? "简洁" : "新手简洁") : "Simple";
-                _modeSwitch.RightText = _zh ? (tightSwitch ? "专家" : "极客专家") : "Expert";
-                int swW;
-                using (var sf = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold))
-                {
-                    int lw = MeasureTextSize(_modeSwitch.LeftText, sf).Width;
-                    int rw = MeasureTextSize(_modeSwitch.RightText, sf).Width;
-                    swW = Math.Max(tightSwitch ? 96 : 136, Math.Max(lw, rw) * 2 + 28);
-                }
-                _modeSwitch.Size = new Size(swW, row1H);
-                _modeSwitch.Location = new Point(curR - swW, topPad);
-                _modeSwitch.Invalidate();
-                curR = _modeSwitch.Left - 10;
-            }
-
-            // 2. 第 1 行左侧：设备标题 + 设备下拉框 +（空间充裕时放 FW/电量胶囊；不足时折到第 2 行永不隐藏/截断）
+            int btnGap = UiTheme.S(4);
+            int langW = (_btnLang != null) ? Math.Max(UiTheme.S(38), MeasureTextSize(_btnLang.Text, _btnLang.Font).Width + UiTheme.S(16)) : UiTheme.S(38);
+            int expW  = (_btnExport != null) ? Math.Max(UiTheme.S(46), MeasureTextSize(_btnExport.Text, _btnExport.Font).Width + UiTheme.S(16)) : UiTheme.S(46);
+            int impW  = (_btnImport != null) ? Math.Max(UiTheme.S(46), MeasureTextSize(_btnImport.Text, _btnImport.Font).Width + UiTheme.S(16)) : UiTheme.S(46);
+            int refW  = (_btnRefresh != null) ? Math.Max(UiTheme.S(46), MeasureTextSize(_btnRefresh.Text, _btnRefresh.Font).Width + UiTheme.S(16)) : UiTheme.S(46);
+            int rightClusterW = langW + expW + impW + refW + btnGap * 3 + UiTheme.S(12);
             string curDevText = (_cmbDevices != null && _cmbDevices.SelectedItem != null)
                 ? _cmbDevices.SelectedItem.ToString()
                 : "HyperSpeed 无线 (00E6)";
-            int cmbNeedW = (_cmbDevices != null) ? (MeasureTextSize(curDevText, _cmbDevices.Font).Width + 40) : 200;
+            int cmbNeedW = (_cmbDevices != null) ? (MeasureTextSize(curDevText, _cmbDevices.Font).Width + UiTheme.S(42)) : UiTheme.S(200);
             if (_cmbDevices != null)
             {
                 int maxItemW = cmbNeedW;
                 for (int i = 0; i < _cmbDevices.Items.Count; i++)
                 {
-                    int iw = MeasureTextSize(_cmbDevices.Items[i].ToString(), _cmbDevices.Font).Width + 40;
+                    int iw = MeasureTextSize(_cmbDevices.Items[i].ToString(), _cmbDevices.Font).Width + UiTheme.S(42);
                     if (iw > maxItemW) maxItemW = iw;
                 }
-                _cmbDevices.DropDownWidth = Math.Max(260, maxItemW);
-            }
-
-            int x = 16;
-            bool compactTitle = heroW < (int)(1120 * scale);
-            if (_lblDeviceTitle != null)
-            {
-                string fullTitle = compactTitle ? "Viper V4 Pro" : "Razer Viper V4 Pro";
-                int titleNeedW = MeasureTextSize(fullTitle, _lblDeviceTitle.Font).Width + 8;
-                // 若标题加上完整设备名会挤占下拉框导致截断，则隐藏此处重复标题（顶部标题栏已有型号），确保设备名完整显示
-                bool showTitle = (curR - x - titleNeedW - 8) >= cmbNeedW;
-                _lblDeviceTitle.Visible = showTitle;
-                if (showTitle)
-                {
-                    _lblDeviceTitle.Text = fullTitle;
-                    _lblDeviceTitle.Left = x;
-                    _lblDeviceTitle.Top = topPad + Math.Max(0, (row1H - _lblDeviceTitle.Height) / 2);
-                    x = _lblDeviceTitle.Right + 8;
-                }
+                _cmbDevices.DropDownWidth = Math.Max(UiTheme.S(260), maxItemW);
             }
 
             int fwW = (_lblFwBadge != null) ? _lblFwBadge.Width : 0;
             int batW = (_lblBatBadge != null) ? _lblBatBadge.Width : 0;
-            int badgesRow1Need = (fwW > 0 ? fwW + 6 : 0) + (batW > 0 ? batW + 6 : 0);
-            int leftAvail = Math.Max(140, curR - x);
-            bool badgesOnRow1 = (leftAvail - badgesRow1Need) >= cmbNeedW;
+            int badgesW = (fwW > 0 ? fwW + UiTheme.S(6) : 0) + (batW > 0 ? batW + UiTheme.S(6) : 0);
+            bool toolsOnRow2 = (rightEdge - padX < rightClusterW + Math.Min(cmbNeedW, UiTheme.S(220)) + UiTheme.S(16));
 
+            int curR = rightEdge;
+            if (!toolsOnRow2)
+            {
+                if (_btnLang != null) { _btnLang.SetBounds(curR - langW, topPad, langW, row1H); curR = _btnLang.Left - btnGap; }
+                if (_btnExport != null) { _btnExport.SetBounds(curR - expW, topPad, expW, row1H); curR = _btnExport.Left - btnGap; }
+                if (_btnImport != null) { _btnImport.SetBounds(curR - impW, topPad, impW, row1H); curR = _btnImport.Left - btnGap; }
+                if (_btnRefresh != null) { _btnRefresh.SetBounds(curR - refW, topPad, refW, row1H); curR = _btnRefresh.Left - UiTheme.S(10); }
+            }
+
+            int x = padX;
+            int row1RightLimit = toolsOnRow2 ? rightEdge : curR;
+            bool compactTitle = heroW < UiTheme.S(1120);
+            if (_lblDeviceTitle != null)
+            {
+                string fullTitle = compactTitle ? "Viper V4 Pro" : "Razer Viper V4 Pro";
+                int titleNeedW = MeasureTextSize(fullTitle, _lblDeviceTitle.Font).Width + UiTheme.S(8);
+                bool showTitle = !toolsOnRow2 && (row1RightLimit - x - titleNeedW - UiTheme.S(8)) >= cmbNeedW;
+                _lblDeviceTitle.Visible = showTitle;
+                if (showTitle)
+                {
+                    _lblDeviceTitle.Text = fullTitle;
+                    _lblDeviceTitle.Location = new Point(x, topPad + Math.Max(0, (row1H - _lblDeviceTitle.Height) / 2));
+                    x = _lblDeviceTitle.Right + UiTheme.S(8);
+                }
+            }
+
+            int leftAvail = Math.Max(UiTheme.S(140), row1RightLimit - x);
+            bool badgesOnRow1 = (leftAvail - badgesW) >= Math.Min(cmbNeedW, UiTheme.S(210));
             if (_cmbDevices != null)
             {
                 int cmbW = badgesOnRow1
-                    ? Math.Max(cmbNeedW, Math.Min(280, leftAvail - badgesRow1Need))
-                    : Math.Min(leftAvail, Math.Max(cmbNeedW, Math.Min(320, leftAvail)));
-                _cmbDevices.Left = x;
-                _cmbDevices.Width = Math.Max(140, cmbW);
-                _cmbDevices.Top = topPad + Math.Max(0, (row1H - _cmbDevices.Height) / 2);
-                x = _cmbDevices.Right + 8;
+                    ? Math.Max(Math.Min(cmbNeedW, leftAvail - badgesW), Math.Min(UiTheme.S(280), leftAvail - badgesW))
+                    : Math.Min(leftAvail, Math.Max(cmbNeedW, Math.Min(UiTheme.S(320), leftAvail)));
+                _cmbDevices.SetBounds(x, topPad + Math.Max(0, (row1H - _cmbDevices.Height) / 2), Math.Max(UiTheme.S(130), cmbW), _cmbDevices.Height);
+                x = _cmbDevices.Right + UiTheme.S(8);
             }
 
             if (badgesOnRow1)
             {
-                if (_lblFwBadge != null)
-                {
-                    _lblFwBadge.Visible = true;
-                    _lblFwBadge.Location = new Point(x, topPad + Math.Max(0, (row1H - _lblFwBadge.Height) / 2));
-                    x = _lblFwBadge.Right + 6;
-                }
-                if (_lblBatBadge != null)
-                {
-                    _lblBatBadge.Visible = true;
-                    _lblBatBadge.Location = new Point(x, topPad + Math.Max(0, (row1H - _lblBatBadge.Height) / 2));
-                }
+                if (_lblFwBadge != null) { _lblFwBadge.Visible = true; _lblFwBadge.Location = new Point(x, topPad + Math.Max(0, (row1H - _lblFwBadge.Height) / 2)); x = _lblFwBadge.Right + UiTheme.S(6); }
+                if (_lblBatBadge != null) { _lblBatBadge.Visible = true; _lblBatBadge.Location = new Point(x, topPad + Math.Max(0, (row1H - _lblBatBadge.Height) / 2)); }
             }
 
-            // 3. 第 2 行（与必要时的第 3 行）：固件/电量/HOOK 徽章始终完整展示，KPI 与右侧安全提示绝不互相挤压截断
-            int row2Top = topPad + row1H + rowGap;
-            int row2Right = (_pbCat != null && _pbCat.Bottom > row2Top + 2) ? (_pbCat.Left - 10) : (heroW - 14);
-            int x2 = 16;
+            int nextY = topPad + row1H + rowGap;
+            if (toolsOnRow2)
+            {
+                int bx = padX;
+                if (_btnRefresh != null) { _btnRefresh.SetBounds(bx, nextY, refW, row1H); bx = _btnRefresh.Right + btnGap; }
+                if (_btnImport != null) { _btnImport.SetBounds(bx, nextY, impW, row1H); bx = _btnImport.Right + btnGap; }
+                if (_btnExport != null) { _btnExport.SetBounds(bx, nextY, expW, row1H); bx = _btnExport.Right + btnGap; }
+                if (_btnLang != null) { _btnLang.SetBounds(bx, nextY, langW, row1H); }
+                nextY += row1H + UiTheme.S(6);
+            }
 
+            int row2Right = (_pbCat != null && _pbCat.Bottom > nextY + 2) ? (_pbCat.Left - UiTheme.S(10)) : (heroW - UiTheme.S(14));
+            int x2 = padX;
             if (!badgesOnRow1)
             {
-                if (_lblFwBadge != null)
-                {
-                    _lblFwBadge.Visible = true;
-                    _lblFwBadge.Location = new Point(x2, row2Top + Math.Max(0, (row2H - _lblFwBadge.Height) / 2));
-                    x2 = _lblFwBadge.Right + 6;
-                }
-                if (_lblBatBadge != null)
-                {
-                    _lblBatBadge.Visible = true;
-                    _lblBatBadge.Location = new Point(x2, row2Top + Math.Max(0, (row2H - _lblBatBadge.Height) / 2));
-                    x2 = _lblBatBadge.Right + 6;
-                }
+                if (_lblFwBadge != null) { _lblFwBadge.Visible = true; _lblFwBadge.Location = new Point(x2, nextY + Math.Max(0, (row2H - _lblFwBadge.Height) / 2)); x2 = _lblFwBadge.Right + UiTheme.S(6); }
+                if (_lblBatBadge != null) { _lblBatBadge.Visible = true; _lblBatBadge.Location = new Point(x2, nextY + Math.Max(0, (row2H - _lblBatBadge.Height) / 2)); x2 = _lblBatBadge.Right + UiTheme.S(6); }
             }
-
             if (_lblHookBadge != null)
             {
                 _lblHookBadge.Visible = true;
-                _lblHookBadge.Location = new Point(x2, row2Top + Math.Max(0, (row2H - _lblHookBadge.Height) / 2));
-                x2 = _lblHookBadge.Right + 10;
+                _lblHookBadge.Location = new Point(x2, nextY + Math.Max(0, (row2H - _lblHookBadge.Height) / 2));
+                x2 = _lblHookBadge.Right + UiTheme.S(10);
             }
 
-            int kpiNeedW = (_lblHeroKpi != null) ? (MeasureTextSize(_lblHeroKpi.Text, _lblHeroKpi.Font).Width + 8) : 200;
-            int hintNeedW = (_lblSafeHint != null) ? (MeasureTextSize(_lblSafeHint.Text, _lblSafeHint.Font).Width + 10) : 0;
+            int kpiNeedW = (_lblHeroKpi != null) ? (MeasureTextSize(_lblHeroKpi.Text, _lblHeroKpi.Font).Width + UiTheme.S(8)) : UiTheme.S(200);
+            int hintNeedW = (_lblSafeHint != null) ? (MeasureTextSize(_lblSafeHint.Text, _lblSafeHint.Font).Width + UiTheme.S(10)) : 0;
             int row2Remain = row2Right - x2;
-            bool kpiOnRow2 = row2Remain >= kpiNeedW;
-            bool wideEnoughForHint = heroW >= (int)(1100 * scale);
+            bool kpiOnRow2 = row2Remain >= Math.Min(kpiNeedW, UiTheme.S(340));
+            bool wideEnoughForHint = heroW >= UiTheme.S(1120);
 
-            int heroTargetH = row2Top + row2H + 10;
+            int heroTargetH = nextY + row2H + UiTheme.S(10);
             if (kpiOnRow2)
             {
-                // 宽窗且第 2 行剩余宽度充裕时才显示正常字号的 _lblSafeHint，窄窗/高缩放直接隐藏防挤压
-                bool showHint = wideEnoughForHint && (_lblSafeHint != null) && (row2Remain - kpiNeedW >= hintNeedW + 32);
+                bool showHint = wideEnoughForHint && (_lblSafeHint != null) && (row2Remain - kpiNeedW >= hintNeedW + UiTheme.S(32));
                 if (_lblSafeHint != null)
                 {
                     _lblSafeHint.Visible = showHint;
-                    if (showHint)
-                    {
-                        _lblSafeHint.Size = new Size(hintNeedW, row2H);
-                        _lblSafeHint.Location = new Point(row2Right - hintNeedW, row2Top);
-                    }
+                    if (showHint) { _lblSafeHint.Size = new Size(hintNeedW, row2H); _lblSafeHint.Location = new Point(row2Right - hintNeedW, nextY); }
                 }
                 if (_lblHeroKpi != null)
                 {
-                    int kpiRight = showHint ? (_lblSafeHint.Left - 14) : row2Right;
-                    _lblHeroKpi.Location = new Point(x2, row2Top + Math.Max(0, (row2H - kpiH) / 2));
-                    _lblHeroKpi.Size = new Size(Math.Max(kpiNeedW, kpiRight - x2), kpiH);
+                    int kpiRight = showHint ? (_lblSafeHint.Left - UiTheme.S(14)) : row2Right;
+                    _lblHeroKpi.Location = new Point(x2, nextY + Math.Max(0, (row2H - kpiH) / 2));
+                    _lblHeroKpi.Size = new Size(Math.Max(UiTheme.S(120), kpiRight - x2), kpiH);
                 }
             }
             else
             {
-                // 窄窗或 125%/150% 高缩放：隐藏装饰性安全提示，将 KPI 自动放到第 3 行全宽，彻底消灭「固件 v…」截断
-                int row3Top = row2Top + row2H + 5;
-                int row3Right = heroW - 14;
-                int fullKpiAvail = row3Right - 16;
-                bool showHintOnRow2 = wideEnoughForHint && (_lblSafeHint != null) && (row2Remain >= hintNeedW + 32);
-                if (_lblSafeHint != null)
-                {
-                    _lblSafeHint.Visible = showHintOnRow2;
-                    if (showHintOnRow2)
-                    {
-                        _lblSafeHint.Size = new Size(hintNeedW, row2H);
-                        _lblSafeHint.Location = new Point(row2Right - hintNeedW, row2Top);
-                    }
-                }
+                int row3Top = nextY + row2H + UiTheme.S(5);
+                if (_lblSafeHint != null) _lblSafeHint.Visible = false;
                 if (_lblHeroKpi != null)
                 {
-                    _lblHeroKpi.Location = new Point(16, row3Top);
-                    _lblHeroKpi.Size = new Size(Math.Max(160, fullKpiAvail), kpiH);
+                    _lblHeroKpi.Location = new Point(padX, row3Top);
+                    _lblHeroKpi.Size = new Size(Math.Max(UiTheme.S(160), heroW - UiTheme.S(30)), kpiH);
                 }
-                heroTargetH = row3Top + kpiH + 9;
+                heroTargetH = row3Top + kpiH + UiTheme.S(9);
             }
 
-            if (_heroBar.Height != heroTargetH)
-                _heroBar.Height = heroTargetH;
-
-            // 同步按 DPI 适配底栏 3 颗操作按钮宽度，防止 150% 缩放下文字被裁切
-            if (_applyWrap != null && _btnUndo != null && _btnRedo != null && _btnApply != null)
-            {
-                int uW = Math.Max(82, MeasureTextSize(_btnUndo.Text, _btnUndo.Font).Width + 20);
-                int rW = Math.Max(82, MeasureTextSize(_btnRedo.Text, _btnRedo.Font).Width + 20);
-                int aW = Math.Max(176, MeasureTextSize(_btnApply.Text, _btnApply.Font).Width + 26);
-                int bH = Math.Max(34, MeasureTextSize(_btnApply.Text, _btnApply.Font).Height + 12);
-                int barH = Math.Max(52, bH + 18);
-                if (_botBar != null && _botBar.Height != barH) _botBar.Height = barH;
-                int bTop = Math.Max(6, (barH - bH) / 2);
-                _btnUndo.Size = new Size(uW, bH);
-                _btnUndo.Location = new Point(6, bTop);
-                _btnRedo.Size = new Size(rW, bH);
-                _btnRedo.Location = new Point(_btnUndo.Right + 6, bTop);
-                _btnApply.Size = new Size(aW, bH);
-                _btnApply.Location = new Point(_btnRedo.Right + 8, bTop);
-                int wrapW = _btnApply.Right + 16;
-                if (_applyWrap.Width != wrapW) _applyWrap.Width = wrapW;
-            }
+            if (_heroBar.Height != heroTargetH) _heroBar.Height = heroTargetH;
         }
 
-        void DoResponsiveRelayout()
+        void DoResponsiveRelayout() { DoResponsiveRelayout(false); }
+
+        void DoResponsiveRelayout(bool onlyCurrentPage)
         {
             if (_contentHost == null || IsDisposed) return;
+            FinishPageSlideAnimation();
+            UiTheme.DpiScale = _dpiScale > 0.5f ? _dpiScale : 1.0f;
+            RelayoutChrome();
             RelayoutHeroBar();
-            // 始终预留垂直滚动条宽度，保证所有页面内容宽度 <= 可视宽度，彻底杜绝水平滚动条和右侧白边
-            int sbW = Math.Max(17, SystemInformation.VerticalScrollBarWidth);
-            int availW = _contentHost.ClientSize.Width - _contentHost.Padding.Horizontal - sbW - 8;
-            int availH = _contentHost.ClientSize.Height - _contentHost.Padding.Vertical;
-            if (availW > 300)
+            if (_navBtns[_currentTab] != null)
             {
+                _dockIndicatorTargetY = _navBtns[_currentTab].Top;
+                _dockIndicatorY = _dockIndicatorTargetY;
+                _dockIndicatorVel = 0f;
+            }
+            if (_toastPill != null && _toastPill.Visible) _toastPill.UpdatePosition();
+            int sbW = Math.Max(UiTheme.S(17), SystemInformation.VerticalScrollBarWidth);
+            int availW = _contentHost.ClientSize.Width - _contentHost.Padding.Horizontal - sbW - UiTheme.S(8);
+            int availH = _contentHost.ClientSize.Height - _contentHost.Padding.Vertical;
+            if (availW > 240)
+            {
+                int targetPage = onlyCurrentPage ? _currentTab : -1;
+                _layoutPendingAllPages = onlyCurrentPage;
                 for (int i = 0; i < PAGE_COUNT; i++)
                 {
+                    if (targetPage >= 0 && i != targetPage) continue;
                     if (_pages[i] != null)
                     {
                         _pages[i].SuspendLayout();
-                        // 重排前复位滚动偏移，防止 WinForms AutoScroll 面板把绝对 Top/Left 算偏
-                        if (_pages[i].AutoScrollPosition.X != 0 || _pages[i].AutoScrollPosition.Y != 0)
+                        if (!onlyCurrentPage && (_pages[i].AutoScrollPosition.X != 0 || _pages[i].AutoScrollPosition.Y != 0))
                             _pages[i].AutoScrollPosition = new Point(0, 0);
                     }
                 }
                 try
                 {
-                    RelayoutAllPages(availW, availH);
+                    RelayoutAllPages(availW, availH, targetPage);
                 }
                 finally
                 {
                     for (int i = 0; i < PAGE_COUNT; i++)
                     {
+                        if (targetPage >= 0 && i != targetPage) continue;
                         if (_pages[i] != null)
                         {
                             _pages[i].ResumeLayout(true);
-                            // 必须在 ResumeLayout(true) 之后再次关闭水平滚动条，避免 WinForms 自动复开
                             _pages[i].HideHorizontalScrollBar();
                         }
                     }
@@ -1767,46 +2322,50 @@ namespace ViperConfig4
             bool persistSup = _previewMode || (_snap != null && _snap.Sensor != null && _snap.Sensor.PersistSupported);
             string fwVer = _previewMode ? "1.13.00" : (_snap != null ? _snap.FirmwareVersion : "");
 
-            for (int i = 0; i < _rateBtns.Length; i++)
+            if (_ratePillBar != null)
             {
-                if (_rateBtns[i] == null) continue;
-                bool sel = (_rateVals[i] == usb);
-                _rateBtns[i].BackColor = sel ? UiTheme.AccentSoft : UiTheme.Bg;
-                _rateBtns[i].ForeColor = sel ? UiTheme.Accent : UiTheme.Muted;
-                _rateBtns[i].FlatAppearance.BorderColor = sel ? UiTheme.Accent : UiTheme.Border;
-                _rateBtns[i].FlatAppearance.BorderSize = sel ? 2 : 1;
+                int selRateIdx = -1;
+                for (int i = 0; i < 4; i++)
+                {
+                    int hz = _rateVals[i];
+                    if (hz == usb) selRateIdx = i;
+                    _ratePillBar.SetItemState(i, hz + " Hz", true, UiTheme.Accent, UiTheme.AccentSoft,
+                        string.Format(L("USB 回报率：{0} Hz", "Polling Rate: {0} Hz"), hz));
+                }
+                _ratePillBar.SetSelectedIndex(selRateIdx, !_loadingUi);
             }
-            for (int i = 0; i < _scanBtns.Length; i++)
+            if (_scanPillBar != null)
             {
-                if (_scanBtns[i] == null) continue;
-                int scanHz = _scanVals[i];
-                string rej;
-                bool allowed = ViperTransport.IsSensorRefreshAllowed(usb, scanHz, isWired, hookOn, persistSup, fwVer, _zh, out rej);
-                bool sel = (_selectedScanHz == scanHz) && allowed;
-                bool is16 = (scanHz == 16000);
-                Color ac = is16 ? UiTheme.Cyan : UiTheme.Accent;
-                Color acSoft = is16 ? UiTheme.CyanSoft : UiTheme.AccentSoft;
-                _scanBtns[i].Enabled = allowed;
-                _scanBtns[i].BackColor = sel ? acSoft : (allowed ? UiTheme.Bg : Color.FromArgb(13, 19, 31));
-                _scanBtns[i].ForeColor = sel ? ac : (allowed ? UiTheme.Muted : Color.FromArgb(62, 76, 98));
-                _scanBtns[i].FlatAppearance.BorderColor = sel ? ac : (allowed ? UiTheme.Border : Color.FromArgb(24, 32, 46));
-                _scanBtns[i].FlatAppearance.BorderSize = sel ? 2 : 1;
+                int selScanIdx = -1;
+                string[] scanTxt = { "1K", "2K", "4K", "8K", "16K" };
+                for (int i = 0; i < _scanVals.Length; i++)
+                {
+                    int scanHz = _scanVals[i];
+                    string rej;
+                    bool allowed = ViperTransport.IsSensorRefreshAllowed(usb, scanHz, isWired, hookOn, persistSup, fwVer, _zh, out rej);
+                    bool sel = (_selectedScanHz == scanHz) && allowed;
+                    if (sel) selScanIdx = i;
+                    bool is16 = (scanHz == 16000);
+                    Color ac = is16 ? UiTheme.Cyan : UiTheme.Accent;
+                    Color acSoft = is16 ? UiTheme.CyanSoft : UiTheme.AccentSoft;
 
-                string tip;
-                if (!allowed)
-                {
-                    tip = rej;
+                    string tip;
+                    if (!allowed)
+                    {
+                        tip = rej;
+                    }
+                    else
+                    {
+                        byte wOv; bool w16;
+                        ViperTransport.ResolveSensorWriteParams(usb, scanHz, isWired, out wOv, out w16);
+                        tip = string.Format(
+                            L("{0} Hz 回报率 + {1} 传感器刷新率（板载写入 fpsOverride={2}, oc16k={3}）。",
+                              "{0} Hz polling + {1} sensor refresh (Flash fpsOverride={2}, oc16k={3})."),
+                            usb, FormatScanK(scanHz), wOv, w16 ? 1 : 0);
+                    }
+                    _scanPillBar.SetItemState(i, scanTxt[i], allowed, ac, acSoft, tip);
                 }
-                else
-                {
-                    byte wOv; bool w16;
-                    ViperTransport.ResolveSensorWriteParams(usb, scanHz, isWired, out wOv, out w16);
-                    tip = string.Format(
-                        L("{0} Hz 回报率 + {1} 传感器刷新率（板载写入 fpsOverride={2}, oc16k={3}）。",
-                          "{0} Hz polling + {1} sensor refresh (Flash fpsOverride={2}, oc16k={3})."),
-                        usb, FormatScanK(scanHz), wOv, w16 ? 1 : 0);
-                }
-                _tips.SetToolTip(_scanBtns[i], tip);
+                _scanPillBar.SetSelectedIndex(selScanIdx, !_loadingUi);
             }
             UpdateRateHint();
         }
@@ -1942,6 +2501,7 @@ namespace ViperConfig4
             for (int i = 0; i < _stageCount; i++) if (_dpiRadios[i].Checked) anyActive = true;
             if (!anyActive) _dpiRadios[0].Checked = true;
             UpdateHeroKpi();
+            if (IsHandleCreated && !_inSizeMove) DoResponsiveRelayout(true);
         }
 
         void UpdateDpiSplitUi()
@@ -1959,6 +2519,12 @@ namespace ViperConfig4
             _lblStatus.ForeColor = color;
             if (color == UiTheme.Err) ErrorReporter.Log("ERR", msg);
             else if (color == UiTheme.Warn) ErrorReporter.Log("WARN", msg);
+            if (!_previewMode && !_loadingUi && Visible && _toastPill != null && !string.IsNullOrEmpty(msg))
+            {
+                bool showToast = msg.StartsWith("✓") || msg.StartsWith("⚠") || msg.StartsWith("✗") || msg.StartsWith("⛔") || msg.StartsWith("⚡")
+                              || msg.StartsWith("已选") || msg.StartsWith("已勾选") || msg.StartsWith("已切至");
+                if (showToast) _toastPill.ShowToast(msg, color, 2400);
+            }
         }
 
         static string BuildDevSignature(List<DeviceEntry> devs)
@@ -1978,6 +2544,64 @@ namespace ViperConfig4
             if (sig == _lastDevSignature) return;
             ErrorReporter.Log("INFO", "USB hotplug detected (Viper device topology changed), auto-refreshing...");
             RefreshDevices(false);
+        }
+
+        void RefreshDevicesAsync()
+        {
+            SetStatus(_zh ? "正在后台异步探测 Viper V4 Pro..." : "Scanning Viper V4 Pro in background...", UiTheme.Muted);
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
+                List<DeviceEntry> devs = null;
+                DeviceSnapshot sn = null;
+                try
+                {
+                    devs = ViperTransport.Discover();
+                    if (devs != null && devs.Count > 0 && _transport.Open(devs[0]))
+                        sn = _transport.ReadFullSnapshot();
+                }
+                catch { }
+                try
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)(() => {
+                        if (IsDisposed) return;
+                        _loadingUi = true;
+                        _cmbDevices.Items.Clear();
+                        _lastDevSignature = BuildDevSignature(devs);
+                        if (devs != null) foreach (var d in devs) _cmbDevices.Items.Add(d);
+                        if (devs != null && devs.Count > 0) _cmbDevices.SelectedIndex = 0;
+                        _loadingUi = false;
+
+                        if (devs == null || devs.Count == 0)
+                        {
+                            _snap = new DeviceSnapshot();
+                            UpdateBadges(); UpdateHeroKpi();
+                            SetStatus(_zh ? "未检测到 Razer Viper V4 Pro (00E5/00E6)，请检查连接后点「刷新」。" : "No Viper V4 Pro detected. Check USB/dongle and click Scan.", UiTheme.Warn);
+                            return;
+                        }
+                        if (sn != null)
+                        {
+                            _snap = sn;
+                            CheckRuntimeNewDeviceGate();
+                            if (IsDisposed || _forceRealExit) return;
+                            BindSnapshotToUi();
+                            UpdateBadges();
+                            CheckFirmwareUpdates(true);
+                            if (!_previewMode && _snap.Connected && FirmwareManager.AutoPurgeInstalledFirmwareIfCurrent(_snap.FirmwareVersion, _manifest) > 0)
+                                CheckFirmwareUpdates(true);
+                            if (_snap.Connected)
+                                SetStatus(_zh ? string.Format("已连接 Viper V4 Pro (0x{0:X4}) · FW {1} · {2}", _snap.Pid, _snap.FirmwareVersion, _snap.HookActive ? "Livehook 已就绪" : "原厂模式")
+                                              : string.Format("Connected Viper V4 Pro (0x{0:X4}) · FW {1}", _snap.Pid, _snap.FirmwareVersion), UiTheme.Accent);
+                            else
+                                SetStatus(_zh ? "当前无线接口鼠标侧未响应（可能处于休眠或已插 USB 线），请唤醒鼠标或切换至 00E5 有线接口。" : "Mouse interface did not respond (sleeping or on USB cable).", UiTheme.Warn);
+                        }
+                        else
+                        {
+                            ConnectSelectedDevice();
+                        }
+                    }));
+                }
+                catch { }
+            });
         }
 
         void RefreshDevices(bool autoSelect)
@@ -2010,8 +2634,6 @@ namespace ViperConfig4
                 SetStatus("无法打开设备 HID 接口", UiTheme.Err);
                 return;
             }
-            _fpsOverridePendingReboot = false;
-            _fpsOverridePrevActualFps = 0;
             ReadSnapshotAndBind();
         }
 
@@ -2020,6 +2642,8 @@ namespace ViperConfig4
             SetStatus(_zh ? "正在读取设备板载与传感器状态..." : "Reading device and sensor snapshot...", UiTheme.Muted);
             Application.DoEvents();
             _snap = _transport.ReadFullSnapshot();
+            CheckRuntimeNewDeviceGate();
+            if (IsDisposed || _forceRealExit) return;
             string migrationNotice = null;
             if (!_previewMode && _snap.Connected && !string.IsNullOrEmpty(_snap.FirmwareVersion) && _snap.FirmwareVersion != "-")
             {
@@ -2046,6 +2670,8 @@ namespace ViperConfig4
             BindSnapshotToUi();
             UpdateBadges();
             CheckFirmwareUpdates(true);
+            if (!_previewMode && _snap.Connected && FirmwareManager.AutoPurgeInstalledFirmwareIfCurrent(_snap.FirmwareVersion, _manifest) > 0)
+                CheckFirmwareUpdates(true);
             if (!string.IsNullOrEmpty(migrationNotice))
             {
                 SetStatus("✓ " + L("已完成固件升级安全清槽迁移，请断电 ≥5 秒重启", "Safe 8B persistent slot migration complete — power-cycle OFF 5+s"), UiTheme.Warn);
@@ -2115,6 +2741,8 @@ namespace ViperConfig4
             BindSnapshotToUi();
             UpdateBadges();
             CheckFirmwareUpdates(true);
+            if (!_previewMode && _snap.Connected && FirmwareManager.AutoPurgeInstalledFirmwareIfCurrent(_snap.FirmwareVersion, _manifest) > 0)
+                CheckFirmwareUpdates(true);
             SetStatus(L("当前处于离线预览模式 (--preview)，不会向任何真实设备写入。", "Offline preview mode (--preview) — no hardware writes will occur."), UiTheme.Accent);
         }
 
@@ -2432,7 +3060,6 @@ namespace ViperConfig4
                 {
                     bool ok = _transport.SetPollingRate(targetUsbHz);
                     allOk &= ok; log.Add(L("回报率:", "Polling:") + (ok ? "OK" : "FAIL"));
-                    if (ok) { _fpsOverridePendingReboot = false; _fpsOverridePrevActualFps = 0; }
                 }
                 var stages = new List<DpiStage>();
                 int act = 1;
@@ -2729,17 +3356,8 @@ namespace ViperConfig4
                     System.Threading.Thread.Sleep(160);
                     _snap.PollingRateHz = _selectedRate;
                 }
-                int prevActualFps = (_snap.Sensor != null && _snap.Sensor.Valid && _snap.Sensor.ActualSensorFps() > 0)
-                    ? _snap.Sensor.ActualSensorFps()
-                    : (_snap.PollingRateHz > 0 ? _snap.PollingRateHz : 1000);
                 string detail;
                 bool ok = _transport.ApplySensorFpsOverride(_snap, fpsMode, _zh, out detail);
-                if (ok)
-                {
-                    // ApplySensorFpsOverride 仅落盘 Flash，需断电 5 秒重启生效；记录重启前实际档位防 LockCheck 误报
-                    _fpsOverridePendingReboot = true;
-                    _fpsOverridePrevActualFps = prevActualFps;
-                }
                 ReadSnapshotAndBind();
                 if (ok) PushHistory("传感器 FPS", beforeSnap, _snap.Clone());
                 SetStatus((ok ? "✓ " : "⚠ ") + detail, ok ? UiTheme.Accent : UiTheme.Err);
@@ -3137,6 +3755,42 @@ namespace ViperConfig4
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_ENTERSIZEMOVE)
+            {
+                _inSizeMove = true;
+            }
+            else if (m.Msg == WM_EXITSIZEMOVE)
+            {
+                _inSizeMove = false;
+                if (_resizeThrottleTimer != null) _resizeThrottleTimer.Stop();
+                if (!IsDisposed)
+                {
+                    DoResponsiveRelayout(false);
+                    if (_rawWallpaper != null) RebuildWallpaperCache();
+                    Invalidate();
+                }
+            }
+            // 0) Windows 10/11 Per-Monitor V2 跨屏/缩放变更即时自由重排
+            if (m.Msg == WM_DPICHANGED)
+            {
+                int newDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
+                if (newDpi >= 96 && newDpi <= 480)
+                {
+                    _dpiScale = newDpi / 96.0f;
+                    UiTheme.DpiScale = _dpiScale;
+                    if (m.LParam != IntPtr.Zero)
+                    {
+                        var rc = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
+                        int nw = Math.Max(UiTheme.S(760), rc.Right - rc.Left);
+                        int nh = Math.Max(UiTheme.S(520), rc.Bottom - rc.Top);
+                        Bounds = new Rectangle(rc.Left, rc.Top, nw, nh);
+                    }
+                    DoResponsiveRelayout();
+                    Invalidate(true);
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
             // 1) 无边框最大化防遮挡 Windows 任务栏（多显示器自适应）
             if (m.Msg == WM_GETMINMAXINFO)
             {
@@ -3288,7 +3942,7 @@ namespace ViperConfig4
                 }
             }
             catch { }
-            try { ToggleRawInput(false); } catch { }
+            try { FluidMotion.Cancel(_dockAnimKey); FluidMotion.Cancel(_pageAnimKey); ToggleRawInput(false); } catch { }
             if (_rawUiTimer != null) { _rawUiTimer.Stop(); _rawUiTimer.Dispose(); _rawUiTimer = null; }
             if (_hotplugTimer != null) { _hotplugTimer.Stop(); _hotplugTimer.Dispose(); _hotplugTimer = null; }
             if (_resizeDebounceTimer != null) { _resizeDebounceTimer.Stop(); _resizeDebounceTimer.Dispose(); _resizeDebounceTimer = null; }

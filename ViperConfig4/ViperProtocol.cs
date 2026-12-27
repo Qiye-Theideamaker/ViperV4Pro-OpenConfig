@@ -235,6 +235,7 @@ namespace ViperConfig4
         public ushort Pid;
         public string FirmwareVersion = "-";
         public string DongleVersion = "-";
+        public string DeviceFingerprint = "";
         public bool HookActive;
         public int BatteryPercent = -1;
         public int Charging = -1;
@@ -276,6 +277,7 @@ namespace ViperConfig4
             var c = new DeviceSnapshot
             {
                 Connected = Connected, Pid = Pid, FirmwareVersion = FirmwareVersion, DongleVersion = DongleVersion,
+                DeviceFingerprint = DeviceFingerprint,
                 HookActive = HookActive, BatteryPercent = BatteryPercent, Charging = Charging,
                 PollingRateHz = PollingRateHz, ActiveStage = ActiveStage,
                 LodAsymmetric = LodAsymmetric, LodPreset = LodPreset, LodLift = LodLift, LodLand = LodLand,
@@ -297,8 +299,45 @@ namespace ViperConfig4
         }
     }
 
+    /// <summary>V4 Pro 刷机前 6 项原厂正品硬件白名单校验结果（100% 只读零副作用）</summary>
+    public class V4HardwareWhitelistResult
+    {
+        public bool Passed;
+        public bool HasWired00E5;
+        public bool HasWirelessDonglePlugged;
+        public string DetectedFw = "-";
+        public string DetectedProduct = "-";
+        public string DetectedManufacturer = "-";
+        public string DetectedSerialMasked = "-";
+        public string DetectedDeviceHash = "";
+        public byte DetectedSensorPid;
+        public string Headline = "";
+        public List<string> Checks = new List<string>();
+        public List<string> Failures = new List<string>();
+
+        public string BuildReportText(bool zh)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(Headline);
+            sb.AppendLine();
+            for (int i = 0; i < Checks.Count; i++) sb.AppendLine(Checks[i]);
+            if (Failures.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine(zh ? "【拦截原因】" : "[Block Reasons]");
+                for (int i = 0; i < Failures.Count; i++) sb.AppendLine("  ✗ " + Failures[i]);
+            }
+            sb.AppendLine();
+            sb.AppendLine(zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN);
+            return sb.ToString();
+        }
+    }
+
     public class ViperTransport : IDisposable
     {
+        public const string FLASH_DISCLAIMER_ZH = "【刷机须知】本工具与方案仅基于原厂正品标准硬件测试验证。市面上部分第三方搬板或魔改鼠标可能存在非原厂硬件差异，强行刷机存在变砖风险；工具已启用原厂硬件特征校验，请务必确认主板来源后再操作。";
+        public const string FLASH_DISCLAIMER_EN = "[Flashing Notice] This tool and firmware are verified ONLY on genuine stock factory hardware. Some third-party re-shelled or modified mice may contain non-stock hardware differences that risk bricking if flashed; genuine hardware verification is enabled—please verify your PCB origin before proceeding.";
+
         public const int REPORT_BYTES = 91;
         public const int ARG_BYTES = 80;
         public const byte MOUSE_TX = 0x1F;
@@ -343,6 +382,8 @@ namespace ViperConfig4
 
         [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid hidGuid);
         [DllImport("hid.dll")] static extern bool HidD_GetAttributes(IntPtr h, ref HIDD_ATTRIBUTES attr);
+        [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetManufacturerString(IntPtr h, StringBuilder buf, uint bufLenBytes);
+        [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetProductString(IntPtr h, StringBuilder buf, uint bufLenBytes);
         [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr pp);
         [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr pp);
         [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr pp, out HIDP_CAPS caps);
@@ -480,6 +521,332 @@ namespace ViperConfig4
             // 优先将有线 00E5 排在前面
             list.Sort((a, b) => a.Pid.CompareTo(b.Pid));
             return list;
+        }
+
+        static bool IsPlausibleStockSerial(string sn)
+        {
+            if (string.IsNullOrEmpty(sn) || sn.Length < 10) return false;
+            int alnum = 0;
+            for (int i = 0; i < sn.Length; i++)
+            {
+                char ch = sn[i];
+                if (ch < 0x21 || ch > 0x7E) return false;
+                if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) alnum++;
+            }
+            return alnum >= 10;
+        }
+
+        static string MaskSerial(string sn)
+        {
+            if (string.IsNullOrEmpty(sn)) return "-";
+            if (sn.Length <= 6) return sn;
+            return sn.Substring(0, 4) + new string('*', sn.Length - 6) + sn.Substring(sn.Length - 2);
+        }
+
+        public static string ComputeDeviceFingerprint(string rawSerial)
+        {
+            if (string.IsNullOrEmpty(rawSerial)) return "";
+            byte[] data = Encoding.UTF8.GetBytes("V4P|" + rawSerial.Trim().ToUpperInvariant());
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(data);
+                return "V4P:" + BitConverter.ToString(h, 0, 8).Replace("-", "");
+            }
+        }
+
+        public string ReadDeviceFingerprint()
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                byte[] oSn;
+                if (MouseCmd(0, 0x82, new byte[22], 22, out oSn))
+                {
+                    int n = 0;
+                    while (n < 22 && oSn[n] != 0) n++;
+                    string raw = Encoding.ASCII.GetString(oSn, 0, n).Trim();
+                    if (IsPlausibleStockSerial(raw)) return ComputeDeviceFingerprint(raw);
+                }
+                if (attempt < 2) Thread.Sleep(25);
+            }
+            return "";
+        }
+
+        /// <summary>轻量只读探测当前在线 V4 Pro（有线/无线）出厂序列号脱敏指纹，供启动门槛识别换新机。</summary>
+        public static bool ProbeConnectedDeviceFingerprint(out string devHash, out bool hasMouseOnline)
+        {
+            devHash = "";
+            hasMouseOnline = false;
+            try
+            {
+                var devs = Discover();
+                if (devs == null || devs.Count == 0) return false;
+                for (int i = 0; i < devs.Count; i++)
+                {
+                    using (var tr = new ViperTransport())
+                    {
+                        if (!tr.Open(devs[i])) continue;
+                        byte[] o;
+                        if (!tr.MouseCmd(0, 0x87, new byte[4], 4, out o)) continue;
+                        hasMouseOnline = true;
+                        string fp = tr.ReadDeviceFingerprint();
+                        if (!string.IsNullOrEmpty(fp)) { devHash = fp; return true; }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// 刷机前原厂正品 Viper V4 Pro 6 项硬件白名单硬校验（仅放行通过全部原厂特征的 USB 有线标准主板 0x00E5）。
+        /// 100% 只读零副作用；不依赖易误判的未实证指令，绝不误杀原厂正品 V4P。
+        /// </summary>
+        public static V4HardwareWhitelistResult VerifyGenuineHardwareForFlashing(bool zh = true)
+        {
+            var res = new V4HardwareWhitelistResult();
+            Guid g;
+            HidD_GetHidGuid(out g);
+            IntPtr info = SetupDiGetClassDevsW(ref g, null, IntPtr.Zero, 0x12);
+
+            var wiredCands = new List<Tuple<string, ushort, string, string>>();
+            var otherRazerPids = new HashSet<ushort>();
+
+            if (info != INVALID_HANDLE)
+            {
+                try
+                {
+                    for (uint i = 0; ; i++)
+                    {
+                        var iface = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+                        if (!SetupDiEnumDeviceInterfaces(info, IntPtr.Zero, ref g, i, ref iface)) break;
+                        uint req;
+                        SetupDiGetDeviceInterfaceDetailW(info, ref iface, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                        if (req < 6 || req > 65536) continue;
+                        IntPtr mem = Marshal.AllocHGlobal((int)req);
+                        try
+                        {
+                            Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
+                            uint dummy;
+                            if (!SetupDiGetDeviceInterfaceDetailW(info, ref iface, mem, req, out dummy, IntPtr.Zero)) continue;
+                            string path = Marshal.PtrToStringUni(new IntPtr(mem.ToInt64() + 4));
+                            if (!path.ToUpperInvariant().Contains("VID_1532")) continue;
+                            IntPtr h = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                            if (h == INVALID_HANDLE) continue;
+                            try
+                            {
+                                var attr = new HIDD_ATTRIBUTES { Size = (uint)Marshal.SizeOf(typeof(HIDD_ATTRIBUTES)) };
+                                IntPtr pp;
+                                if (!HidD_GetAttributes(h, ref attr) || attr.VendorID != 0x1532) continue;
+                                if (attr.ProductID == 0x00E6)
+                                {
+                                    res.HasWirelessDonglePlugged = true;
+                                    continue;
+                                }
+                                if (attr.ProductID != 0x00E5)
+                                {
+                                    otherRazerPids.Add(attr.ProductID);
+                                    continue;
+                                }
+                                if (!HidD_GetPreparsedData(h, out pp)) continue;
+                                HIDP_CAPS caps;
+                                bool ok = HidP_GetCaps(pp, out caps) == 0x00110000 && caps.FeatureLen == REPORT_BYTES;
+                                HidD_FreePreparsedData(pp);
+                                if (!ok) continue;
+
+                                var mfgSb = new StringBuilder(128);
+                                var prodSb = new StringBuilder(128);
+                                string mfg = HidD_GetManufacturerString(h, mfgSb, 256) ? mfgSb.ToString().Trim() : "";
+                                string prod = HidD_GetProductString(h, prodSb, 256) ? prodSb.ToString().Trim() : "";
+                                wiredCands.Add(Tuple.Create(path, attr.VersionNumber, mfg, prod));
+                            }
+                            finally { CloseHandle(h); }
+                        }
+                        finally { Marshal.FreeHGlobal(mem); }
+                    }
+                }
+                finally { SetupDiDestroyDeviceInfoList(info); }
+            }
+
+            if (wiredCands.Count == 0)
+            {
+                res.Headline = zh ? "⛔ 原厂硬件校验拦截：请使用 USB 有线直连鼠标" : "⛔ Hardware Verification Blocked: Wired USB connection required";
+                if (res.HasWirelessDonglePlugged)
+                    res.Failures.Add(zh ? "当前仅检测到无线接收器。刷写前请先拔掉无线接收器，并用 USB 数据线直连鼠标本体后重试。（诊断码：HW-E01）" : "Only wireless dongle detected. Unplug the wireless dongle and connect the mouse directly via USB cable. (Code: HW-E01)");
+                else if (otherRazerPids.Count > 0)
+                    res.Failures.Add(zh ? "当前接入的设备与本驱动支持的原厂 Viper V4 Pro 标准有线型号不匹配，已拦截操作。（诊断码：HW-E01）" : "Connected device does not match standard wired Viper V4 Pro. Operation blocked. (Code: HW-E01)");
+                else
+                    res.Failures.Add(zh ? "未检测到 USB 有线直连的 Viper V4 Pro。请确认数据线已插稳，且已完全退出雷云（Synapse）等占用软件后重试。（诊断码：HW-E01）" : "No wired Viper V4 Pro detected. Check USB cable and fully exit Razer Synapse before retrying. (Code: HW-E01)");
+                return res;
+            }
+
+            Tuple<string, ushort, string, string> picked = wiredCands[0];
+            using (var tr = new ViperTransport())
+            {
+                // 优选能打通 00:87 的接口
+                for (int i = 0; i < wiredCands.Count; i++)
+                {
+                    var c = wiredCands[i];
+                    if (tr.Open(new DeviceEntry { Pid = 0x00E5, Path = c.Item1 }))
+                    {
+                        byte[] probeOut;
+                        if (tr.MouseCmd(0, 0x87, new byte[4], 4, out probeOut)) { picked = c; break; }
+                    }
+                }
+                res.HasWired00E5 = true;
+                res.DetectedManufacturer = string.IsNullOrEmpty(picked.Item3) ? "(空)" : picked.Item3;
+                res.DetectedProduct = string.IsNullOrEmpty(picked.Item4) ? "(空)" : picked.Item4;
+
+                // 1. USB 有线直连 & 硬件标识（内部强验，对外仅展示人类可读状态，不暴露协议/寄存器细节）
+                bool usbVerOk = (picked.Item2 != 0x0000 && picked.Item2 != 0xFFFF);
+
+                // 2. USB 字符串描述符
+                bool prodOk = picked.Item4.IndexOf("Razer", StringComparison.OrdinalIgnoreCase) >= 0
+                           && picked.Item4.IndexOf("Viper V4 Pro", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool mfgOk = string.IsNullOrWhiteSpace(picked.Item3)
+                          || picked.Item3.IndexOf("Razer", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool descOk = prodOk && mfgOk;
+
+                if (!tr.Open(new DeviceEntry { Pid = 0x00E5, Path = picked.Item1 }))
+                {
+                    res.Failures.Add(zh ? "无法与鼠标建立控制通信，请完全退出雷云（Synapse）或其他外设软件后重试。（诊断码：HW-E02）" : "Unable to communicate with mouse. Exit Razer Synapse or conflicting software and retry. (Code: HW-E02)");
+                    res.Headline = zh ? "⛔ 原厂硬件校验拦截：设备通信受阻" : "⛔ Hardware Verification Blocked: Device Busy";
+                    return res;
+                }
+
+                // 3. 原厂版本指令一致性
+                byte[] o87, o81;
+                bool ok87 = tr.MouseCmd(0, 0x87, new byte[4], 4, out o87);
+                bool ok81 = tr.MouseCmd(0, 0x81, new byte[2], 2, out o81);
+                bool verRangeOk = ok87 && o87[0] == 1 && o87[1] <= 29;
+                bool verMatchOk = ok87 && ok81 && o81[0] == o87[0] && o81[1] == o87[1];
+                res.DetectedFw = ok87 ? string.Format("{0}.{1:D2}.{2:D2}", o87[0], o87[1], o87[2]) : (zh ? "无响应" : "No response");
+                bool check3 = verRangeOk && verMatchOk;
+
+                // 4. 原厂传感能力签名（兼容 Livehook 态）
+                byte livePidByte = 0;
+                bool hasLivehook = false;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (tr.SpiRead(0, 0x00, out livePidByte)) { hasLivehook = true; break; }
+                    if (attempt == 0) Thread.Sleep(20);
+                }
+
+                byte[] o80 = new byte[2];
+                bool ok80 = false;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    byte[] tmp80;
+                    if (tr.MouseCmd(11, 0x80, new byte[2], 2, out tmp80))
+                    {
+                        o80 = tmp80;
+                        if (o80[0] == 0x01 && o80[1] == 0x04) { ok80 = true; break; }
+                    }
+                    if (attempt < 2) Thread.Sleep(20);
+                }
+                byte[] o8e = new byte[6];
+                bool ok8e = false;
+                if (!hasLivehook)
+                {
+                    for (int attempt = 0; attempt < 3; attempt++)
+                    {
+                        byte[] tmp8e;
+                        if (tr.MouseCmd(11, 0x8E, new byte[6], 6, out tmp8e))
+                        {
+                            o8e = tmp8e;
+                            if (o8e[0] == 0x04 && o8e[1] == 0x00 && o8e[2] == 0x00 && o8e[3] == 0x00 && o8e[4] == 0x08 && o8e[5] == 0x12)
+                            { ok8e = true; break; }
+                        }
+                        if (attempt < 2) Thread.Sleep(20);
+                    }
+                }
+                bool check4Sig = hasLivehook ? (ok80 && livePidByte == 0x5A) : (ok80 && ok8e);
+
+                // 5. 原厂核心协议响应
+                byte[] dpiReq = new byte[80]; dpiReq[0] = 1;
+                byte[] oDpi, oLod, oDyn, oRot;
+                bool okDpi = tr.MouseCmd(4, 0x86, dpiReq, 80, out oDpi) && oDpi[0] == 1 && oDpi[2] >= 1 && oDpi[2] <= 5;
+                if (okDpi)
+                {
+                    int cnt = oDpi[2];
+                    for (int si = 0; si < cnt; si++)
+                    {
+                        int off = 3 + 7 * si;
+                        int dx = (oDpi[off + 1] << 8) | oDpi[off + 2];
+                        int dy = (oDpi[off + 3] << 8) | oDpi[off + 4];
+                        if (dx < DPI_MIN || dx > DPI_MAX || dy < DPI_MIN || dy > DPI_MAX) { okDpi = false; break; }
+                    }
+                }
+                bool okLod = tr.MouseCmd(11, 0x8B, new byte[] { 0, 4, 0, 0 }, 4, out oLod);
+                bool okDyn = tr.MouseCmd(11, 0x90, new byte[] { 0, 0 }, 2, out oDyn);
+                bool okRot = tr.MouseCmd(11, 0x94, new byte[] { 0, 0, 0 }, 3, out oRot);
+                bool check5 = okDpi && okLod && okDyn && okRot;
+
+                // 6. 出厂序列号校验
+                string snRaw = "";
+                bool okSnCmd = false;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    byte[] oSn;
+                    if (tr.MouseCmd(0, 0x82, new byte[22], 22, out oSn))
+                    {
+                        int lenSn = 0;
+                        while (lenSn < 22 && oSn[lenSn] != 0) lenSn++;
+                        string candSn = Encoding.ASCII.GetString(oSn, 0, lenSn).Trim();
+                        okSnCmd = true;
+                        snRaw = candSn;
+                        if (IsPlausibleStockSerial(candSn)) break;
+                    }
+                    if (attempt < 2) Thread.Sleep(20);
+                }
+                bool snOk = okSnCmd && IsPlausibleStockSerial(snRaw);
+                res.DetectedSerialMasked = snOk ? MaskSerial(snRaw) : (zh ? "(异常)" : "(Invalid)");
+                res.DetectedDeviceHash = snOk ? ComputeDeviceFingerprint(snRaw) : "";
+
+                // 7. 物理传感器校验
+                bool chipOk = !hasLivehook || (livePidByte == 0x5A);
+                if (hasLivehook) res.DetectedSensorPid = livePidByte;
+
+                // 汇总为简洁、可排查但不泄露底层校验细节的 4 项用户反馈
+                bool connOk = usbVerOk && descOk;
+                bool hwIntegrityOk = check4Sig && check5 && snOk && chipOk;
+                res.Checks.Add(string.Format("{0} {1}{2}",
+                    connOk ? "✓" : "✗",
+                    zh ? "连接与设备身份：USB 有线直连 · Razer Viper V4 Pro" : "Connection & Device: Wired USB · Razer Viper V4 Pro",
+                    res.HasWirelessDonglePlugged ? (zh ? " [⚠ 检测到无线接收器仍在连接，刷写前请先拔掉]" : " [⚠ Wireless dongle still plugged — unplug before flashing]") : ""));
+                res.Checks.Add(string.Format("{0} {1}: {2}",
+                    snOk ? "✓" : "✗",
+                    zh ? "出厂序列号核验" : "Factory Serial",
+                    snOk ? res.DetectedSerialMasked : (zh ? "未通过" : "Failed")));
+                res.Checks.Add(string.Format("{0} {1}: v{2}",
+                    check3 ? "✓" : "✗",
+                    zh ? "当前固件状态" : "Firmware Status",
+                    res.DetectedFw));
+                res.Checks.Add(string.Format("{0} {1}: {2}",
+                    hwIntegrityOk ? "✓" : "✗",
+                    zh ? "主板与传感器完整性校验" : "PCB & Sensor Integrity",
+                    hwIntegrityOk ? (zh ? "通过" : "Passed") : (zh ? "未通过" : "Failed")));
+
+                if (!ok87 && !okDpi && !okSnCmd)
+                {
+                    res.Failures.Add(zh ? "鼠标未响应控制指令，请唤醒鼠标、完全退出雷云（Synapse）并重新插拔 USB 线后重试。（诊断码：HW-E02）" : "Mouse did not respond. Wake mouse, exit Razer Synapse, replug USB cable and retry. (Code: HW-E02)");
+                }
+                else
+                {
+                    if (!connOk)
+                        res.Failures.Add(zh ? "当前连接的设备身份与原厂 Viper V4 Pro 有线标准不一致，请确认使用原装线直连正品设备。（诊断码：HW-E01）" : "Connected device identity does not match standard wired Viper V4 Pro. (Code: HW-E01)");
+                    if (!check3)
+                        res.Failures.Add(zh ? "当前固件状态异常或版本不在支持范围内，请重插 USB 线并退出雷云后重试。（诊断码：HW-E03）" : "Firmware state or version is out of supported range. Replug USB and exit Synapse, then retry. (Code: HW-E03)");
+                    if (!hwIntegrityOk)
+                        res.Failures.Add(zh ? "检测到主板、序列号或传感器特征与原厂标准硬件不一致（常见于第三方搬板/魔改鼠标），为防变砖已自动拦截。（诊断码：HW-E04）" : "PCB, serial, or sensor hardware signature does not match genuine stock hardware (common on re-shelled/modified units). Blocked to prevent bricking. (Code: HW-E04)");
+                }
+            }
+
+            res.Passed = (res.Failures.Count == 0);
+            res.Headline = res.Passed
+                ? (zh ? "✅ 原厂正品 Viper V4 Pro 硬件校验已通过！" : "✅ Genuine Razer Viper V4 Pro hardware verification passed!")
+                : (zh ? "⛔ 原厂硬件校验未通过，已拦截刷机以防变砖！" : "⛔ Hardware verification FAILED — flashing blocked!");
+            ErrorReporter.Log(res.Passed ? "INFO" : "WARN", "V4 Hardware Check: " + (res.Passed ? "PASS" : "BLOCKED") + " | FW=" + res.DetectedFw + " | Fails=" + res.Failures.Count);
+            return res;
         }
 
         public bool Open(DeviceEntry dev)
@@ -1653,7 +2020,9 @@ namespace ViperConfig4
                     if (ReceiverCmd(7, 0x95, new byte[3], 3, out o))
                     {
                         snap.HasDongleLeds = true;
-                        snap.DongleLeds[0] = o[0]; snap.DongleLeds[1] = o[1]; snap.DongleLeds[2] = o[2];
+                        byte l1, l2, l3;
+                        MapWireLedsToLogical(o[0], o[1], o[2], out l1, out l2, out l3);
+                        snap.DongleLeds[0] = l1; snap.DongleLeds[1] = l2; snap.DongleLeds[2] = l3;
                     }
                 }
                 return snap;
@@ -1661,6 +2030,7 @@ namespace ViperConfig4
 
             snap.Connected = true;
             snap.FirmwareVersion = string.Format("{0}.{1:D2}.{2:D2}", o[0], o[1], o[2]);
+            snap.DeviceFingerprint = ReadDeviceFingerprint();
 
             if (ActivePid == 0x00E6)
             {
@@ -1669,7 +2039,9 @@ namespace ViperConfig4
                 if (ReceiverCmd(7, 0x95, new byte[3], 3, out o))
                 {
                     snap.HasDongleLeds = true;
-                    snap.DongleLeds[0] = o[0]; snap.DongleLeds[1] = o[1]; snap.DongleLeds[2] = o[2];
+                    byte l1, l2, l3;
+                    MapWireLedsToLogical(o[0], o[1], o[2], out l1, out l2, out l3);
+                    snap.DongleLeds[0] = l1; snap.DongleLeds[1] = l2; snap.DongleLeds[2] = l3;
                 }
             }
 
@@ -2040,11 +2412,28 @@ namespace ViperConfig4
             return MouseCmd(7, 0x81, new byte[1], 1, out o) && ((o[0] * 100 + 127) / 255 == pct);
         }
 
-        public bool SetDongleLeds(byte led0, byte led1, byte led2)
+        /// <summary>
+        /// V4P 接收器 7/0x95 与 7/0x15 线序实测为 [物理灯2, 物理灯1, 物理灯3]。
+        /// 统一在协议层做逻辑灯位 [LED1, LED2, LED3] ↔ 线序 [wire0, wire1, wire2] 互转。
+        /// </summary>
+        public static void MapWireLedsToLogical(byte wire0, byte wire1, byte wire2, out byte led1, out byte led2, out byte led3)
         {
+            led1 = wire1;
+            led2 = wire0;
+            led3 = wire2;
+        }
+
+        public static byte[] MapLogicalLedsToWire(byte led1, byte led2, byte led3)
+        {
+            return new byte[] { led2, led1, led3 };
+        }
+
+        public bool SetDongleLeds(byte led1, byte led2, byte led3)
+        {
+            byte[] wire = MapLogicalLedsToWire(led1, led2, led3);
             byte[] o;
-            if (!ReceiverCmd(7, 0x15, new byte[] { led0, led1, led2 }, 3, out o)) return false;
-            return ReceiverCmd(7, 0x95, new byte[3], 3, out o) && o[0] == led0 && o[1] == led1 && o[2] == led2;
+            if (!ReceiverCmd(7, 0x15, wire, 3, out o)) return false;
+            return ReceiverCmd(7, 0x95, new byte[3], 3, out o) && o[0] == wire[0] && o[1] == wire[1] && o[2] == wire[2];
         }
 
         public bool SetDynSensitivity(bool enabled, int mode, int threshold)

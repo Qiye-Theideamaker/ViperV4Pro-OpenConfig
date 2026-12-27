@@ -34,8 +34,8 @@ namespace ViperConfig4
         // 专家模式与自由缩放响应式重排所需的容器引用
         Panel _pnlExpertFpsBlock;
         CardPanel _cardFreqHub, _cardPresetHub, _cardFrameSync, _cardDpi, _cardLod, _cardPwr, _cardWinEpp;
-        CardPanel _cardFeelAdv, _cardAngle, _cardDyn, _cardRaw, _cardBtnsRo, _cardFwCur, _cardFwUpd;
-        CardPanel _cardAppTheme, _cardAppBg, _cardAppAlpha, _cardAppSys;
+        CardPanel _cardFeelAdv, _cardAngle, _cardDyn, _cardRaw, _cardBtnsRo, _cardFwNotice, _cardFwCur, _cardFwUpd;
+        CardPanel _cardAppTheme, _cardAppBg, _cardAppAlpha, _cardAppTray, _cardAppSys;
         Panel _fsSepLine;
         Label _lblFsLeftTitle, _lblFsRightTitle;
         Label _lblUsbRateTitle, _lblSensorFpsTitle;
@@ -45,597 +45,1053 @@ namespace ViperConfig4
         readonly Label[] _dpiLblY = new Label[5];
         Label _lblLodLiftTitle, _lblLodLandTitle;
 
+        // Page 1 传感器精调标签与调试器引用（供流式排版零遮盖）
+        Label _lblDzTitle, _lblDzDesc, _lblLandTitle, _lblLandDesc;
+        Button _btnReadLiveTel;
+        Label _lblDbgBank, _lblDbgReg, _lblDbgVal;
+
+        // Page 2 动态灵敏度标签引用
+        Label _lblDynModeTitle, _lblDynThreshTitle;
+
+        // Page 5 固件页白名单校验与免责条引用
+        Label _lblFwDisclaimer, _lblFwUrlTitle, _lblFwRelTitle;
+        Button _btnVerifyHardware;
+
         // Page 0 & Page 6 联动的 Windows「提高指针精确度」控件
         ToggleSwitch _tglWinEppPerf, _tglWinEppSys;
         Label _lblWinEppPerf, _lblWinEppSys;
         Button _btnForceOffEppPerf, _btnForceOffEppSys;
 
-        // Page 6「设置」独立页面控件
+        // Page 6「设置」独立页面控件（外观 + 右下角系统托盘与开机自启 + 系统重置）
         ToggleSwitch _tglAutoAccent;
+        Label _lblAutoAccentTitle;
+        Button _btnCustomColor, _btnPickBg, _btnClearBg, _btnResetBgTransform, _btnResetWin, _btnResetVisual;
         readonly ThemeSwatchButton[] _themeSwatches = new ThemeSwatchButton[8];
         readonly Button[] _fitModeBtns = new Button[3];
-        Label _lblAppBgPath, _lblAppDimVal, _lblAppCardVal, _lblAppBorderAlphaVal, _lblAppCtlAlphaVal, _lblAppBorderVal, _lblAppZoomVal, _lblAppOffXVal, _lblAppOffYVal, _lblAppOffYTitle;
+        Label _lblAppBgPath, _lblAppFitTitle, _lblAppZoomTitle, _lblAppOffXTitle, _lblAppOffYTitle;
+        Label _lblAppDimTitle, _lblAppCardTitle, _lblAppBorderAlphaTitle, _lblAppCtlAlphaTitle, _lblAppBorderTitle;
+        Label _lblAppDimVal, _lblAppCardVal, _lblAppBorderAlphaVal, _lblAppCtlAlphaVal, _lblAppBorderVal, _lblAppZoomVal, _lblAppOffXVal, _lblAppOffYVal;
         SmoothSlider _sldAppDim, _sldAppCard, _sldAppBorderAlpha, _sldAppCtlAlpha, _sldAppBorder, _sldAppZoom, _sldAppOffX, _sldAppOffY;
 
-        void RelayoutAllPages(int availW, int availH)
-        {
-            // 严格保证所有内容宽度 <= availW，彻底杜绝水平滚动条与右侧/底部白边
-            int w = Math.Max(480, availW);
-            int gap = 16;
-            float scale = _dpiScale > 0.5f ? _dpiScale : 1.0f;
+        // Page 6 右下角系统托盘与 Windows 开机自启控件 + 动画开关与新机验证状态
+        ToggleSwitch _tglMinToTray, _tglStartWithWin, _tglStartInTray, _tglUiAnim;
+        Label _lblMinToTrayTitle, _lblStartWithWinTitle, _lblStartInTrayTitle, _lblTrayHint, _lblUiAnimTitle, _lblVerifiedDevInfo;
+        Button _btnTrayNow, _btnResetVerifiedDevs;
 
-            // --- Page 0: 按真实 DPI 需求动态切换单列全宽 / 双栏 Bento，保证右栏永不被裁切 ---
-            int minLeftW = Math.Max(490, (int)Math.Ceiling(490f * scale));
-            int minRightW = Math.Max(400, (int)Math.Ceiling(400f * scale));
+        int MeasureWrappedHeight(string text, Font font, int width, int minH)
+        {
+            if (string.IsNullOrEmpty(text)) return minH;
+            int mw = Math.Max(60, width);
+            int h = TextRenderer.MeasureText(text, font, new Size(mw, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + UiTheme.S(4);
+            return Math.Max(minH, h);
+        }
+
+        void RelayoutAllPages(int availW, int availH, int onlyPage = -1)
+        {
+            // 严格保证所有内容宽度 <= availW，彻底杜绝水平滚动条、控件重叠与裁切
+            int w = Math.Max(UiTheme.S(420), availW);
+            int pad = UiTheme.S(16);
+            int gap = UiTheme.S(14);
+            int innerFullW = Math.Max(UiTheme.S(260), w - pad * 2);
+
+            // ================================================================
+            // Page 0: 按真实 DPI 需求动态切换单列全宽 / 双栏 Bento
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 0)
+            {
+            int minLeftW = UiTheme.S(490);
+            int minRightW = UiTheme.S(400);
             bool singleCol = (w < minLeftW + gap + minRightW);
             int leftW = singleCol ? w : Math.Max(minLeftW, Math.Min(w - gap - minRightW, (int)(w * 0.56)));
             int rightX = singleCol ? 0 : (leftW + gap);
             int rightW = singleCol ? w : Math.Max(minRightW, w - rightX);
 
+            int leftY = 0;
+
             if (_cardFreqHub != null)
             {
-                _cardFreqHub.Left = 0;
-                _cardFreqHub.Top = 0;
-                _cardFreqHub.Width = leftW;
-
+                _cardFreqHub.Left = 0; _cardFreqHub.Top = leftY; _cardFreqHub.Width = leftW;
+                int hdrH = _cardFreqHub.HeaderHeight;
                 int freqTitleW;
                 using (var fCardTitle = new Font("Microsoft YaHei UI", 10.0f, FontStyle.Bold))
-                    freqTitleW = MeasureTextSize(_cardFreqHub.CardTitle, fCardTitle).Width + 36;
+                    freqTitleW = MeasureTextSize(_cardFreqHub.CardTitle, fCardTitle).Width + UiTheme.S(36);
                 if (_lblFpsCompare != null)
                 {
-                    int cmpH = Math.Max(22, MeasureTextSize("USB 8000Hz", _lblFpsCompare.Font).Height + 4);
-                    int cmpW = Math.Max(160, leftW - freqTitleW - 20);
-                    _lblFpsCompare.Height = cmpH;
-                    _lblFpsCompare.Top = Math.Max(8, (39 - cmpH) / 2);
-                    _lblFpsCompare.Width = cmpW;
-                    _lblFpsCompare.Left = leftW - cmpW - 16;
+                    int cmpH = Math.Max(UiTheme.S(22), MeasureTextSize("USB 8000Hz", _lblFpsCompare.Font).Height + UiTheme.S(4));
+                    int cmpW = Math.Max(UiTheme.S(110), leftW - freqTitleW - UiTheme.S(20));
+                    _lblFpsCompare.Visible = (leftW - freqTitleW > UiTheme.S(130));
+                    _lblFpsCompare.SetBounds(leftW - cmpW - pad, Math.Max(2, (hdrH - cmpH) / 2), cmpW, cmpH);
                 }
 
-                int usbLblW = (_lblUsbRateTitle != null) ? MeasureTextSize(_lblUsbRateTitle.Text, _lblUsbRateTitle.Font).Width + 6 : 84;
-                int fpsLblW = (_lblSensorFpsTitle != null) ? MeasureTextSize(_lblSensorFpsTitle.Text, _lblSensorFpsTitle.Font).Width + 6 : 84;
-                int rLblW = Math.Max(80, Math.Max(usbLblW, fpsLblW));
-                int rBtnH = Math.Max(34, (int)Math.Round(32f * scale));
-                int rLeft = 16 + rLblW + 8;
-                int rGap = 6;
-                int rNormW = Math.Max(64, (leftW - rLeft - 16 - rGap * 3) / 4);
-                int row1Top = 48, row2Top = 48 + rBtnH + 10;
-                Action<Label, int> placeLbl = (lb, top) => {
-                    if (lb == null) return;
-                    lb.Visible = true;
-                    lb.Width = rLblW;
-                    lb.Height = Math.Max(20, MeasureTextSize(lb.Text, lb.Font).Height + 2);
-                    lb.Left = 16;
-                    lb.Top = top + Math.Max(0, (rBtnH - lb.Height) / 2);
-                };
-                placeLbl(_lblUsbRateTitle, row1Top);
-                placeLbl(_lblSensorFpsTitle, row2Top);
-                for (int i = 0; i < _rateBtns.Length; i++)
-                {
-                    if (_rateBtns[i] == null) continue;
-                    _rateBtns[i].Left = rLeft + i * (rNormW + rGap);
-                    _rateBtns[i].Top = row1Top;
-                    _rateBtns[i].Size = new Size(rNormW, rBtnH);
-                }
-                int rowTotalW = rNormW * 4 + rGap * 3;
-                int scanGap = 5;
-                int scanBaseW = Math.Max(42, (rowTotalW - scanGap * 4) / 5);
-                int curX = rLeft;
-                for (int i = 0; i < _scanBtns.Length; i++)
-                {
-                    if (_scanBtns[i] == null) continue;
-                    int bw = (i == _scanBtns.Length - 1) ? Math.Max(42, rLeft + rowTotalW - curX) : scanBaseW;
-                    _scanBtns[i].Left = curX;
-                    _scanBtns[i].Top = row2Top;
-                    _scanBtns[i].Size = new Size(bw, rBtnH);
-                    curX += bw + scanGap;
-                }
+                int cy = _cardFreqHub.ContentTop;
+                int usbLblW = (_lblUsbRateTitle != null) ? MeasureTextSize(_lblUsbRateTitle.Text, _lblUsbRateTitle.Font).Width + UiTheme.S(6) : UiTheme.S(84);
+                int fpsLblW = (_lblSensorFpsTitle != null) ? MeasureTextSize(_lblSensorFpsTitle.Text, _lblSensorFpsTitle.Font).Width + UiTheme.S(6) : UiTheme.S(84);
+                int rLblW = Math.Max(UiTheme.S(82), Math.Max(usbLblW, fpsLblW));
+                int rBtnH = Math.Max(UiTheme.S(36), MeasureTextSize("8000 Hz", UiTheme.FontPillBold).Height + UiTheme.S(14));
+                bool stackLabelAbove = (leftW - pad * 2 - rLblW - UiTheme.S(8) < UiTheme.S(280));
+                int rLeft = stackLabelAbove ? pad : (pad + rLblW + UiTheme.S(8));
+                int rowAvailW = Math.Max(UiTheme.S(220), leftW - rLeft - pad);
+                int lblH = Math.Max(UiTheme.S(20), MeasureTextSize("回报率", Font).Height + UiTheme.S(2));
 
-                int hintTop = row2Top + rBtnH + 8;
-                int hintH = 20;
+                if (stackLabelAbove)
+                {
+                    if (_lblUsbRateTitle != null) { _lblUsbRateTitle.Visible = true; _lblUsbRateTitle.SetBounds(pad, cy, leftW - pad * 2, lblH); }
+                    cy += lblH + UiTheme.S(4);
+                }
+                else if (_lblUsbRateTitle != null) { _lblUsbRateTitle.Visible = true; _lblUsbRateTitle.SetBounds(pad, cy + Math.Max(0, (rBtnH - lblH) / 2), rLblW, lblH); }
+
+                if (_ratePillBar != null) _ratePillBar.SetBounds(rLeft, cy, rowAvailW, rBtnH);
+                cy += rBtnH + UiTheme.S(10);
+
+                if (stackLabelAbove)
+                {
+                    if (_lblSensorFpsTitle != null) { _lblSensorFpsTitle.Visible = true; _lblSensorFpsTitle.SetBounds(pad, cy, leftW - pad * 2, lblH); }
+                    cy += lblH + UiTheme.S(4);
+                }
+                else if (_lblSensorFpsTitle != null) { _lblSensorFpsTitle.Visible = true; _lblSensorFpsTitle.SetBounds(pad, cy + Math.Max(0, (rBtnH - lblH) / 2), rLblW, lblH); }
+
+                if (_scanPillBar != null) _scanPillBar.SetBounds(rLeft, cy, rowAvailW, rBtnH);
+                cy += rBtnH + UiTheme.S(8);
+
                 if (_lblFpsHint != null)
                 {
-                    int hintW = Math.Max(200, leftW - 32);
-                    // 固定按一行高度排版：提示文字只写一句，避免文字变化后卡片被挤压或重叠
-                    hintH = Math.Max(18, MeasureTextSize("测试 Ag", _lblFpsHint.Font).Height + 4);
-                    _lblFpsHint.Location = new Point(16, hintTop);
-                    _lblFpsHint.Size = new Size(hintW, hintH);
-                    _lblFpsHint.AutoEllipsis = true;
+                    int hintW = Math.Max(UiTheme.S(180), leftW - pad * 2);
+                    int hintH = MeasureWrappedHeight(_lblFpsHint.Text, _lblFpsHint.Font, hintW, UiTheme.S(20));
+                    _lblFpsHint.AutoEllipsis = false;
+                    _lblFpsHint.SetBounds(pad, cy, hintW, hintH);
+                    cy += hintH;
                 }
                 if (_pnlExpertFpsBlock != null) _pnlExpertFpsBlock.Visible = false;
-                _cardFreqHub.Height = hintTop + hintH + 12;
+                _cardFreqHub.Height = cy + UiTheme.S(12);
+                leftY = _cardFreqHub.Bottom + gap;
             }
-
-            int leftY = (_cardFreqHub != null) ? (_cardFreqHub.Bottom + 14) : 0;
 
             if (_cardFrameSync != null)
             {
-                _cardFrameSync.Left = 0;
-                _cardFrameSync.Top = leftY;
-                _cardFrameSync.Width = leftW;
-                if (_lblSensorMode != null)
-                {
-                    int fsTitleW;
-                    using (var fCardTitle = new Font("Microsoft YaHei UI", 10.0f, FontStyle.Bold))
-                        fsTitleW = MeasureTextSize(_cardFrameSync.CardTitle, fCardTitle).Width + 36;
-                    int modeH = Math.Max(22, MeasureTextSize("Mode A", _lblSensorMode.Font).Height + 4);
-                    _lblSensorMode.Height = modeH;
-                    _lblSensorMode.Top = Math.Max(8, (39 - modeH) / 2);
-                    _lblSensorMode.Left = fsTitleW;
-                    _lblSensorMode.Width = Math.Max(120, leftW - fsTitleW - 16);
-                    _lblSensorMode.Visible = false; // 状态只在顶部显示一次
-                }
-                int titleH = (_lblFsLeftTitle != null) ? Math.Max(22, MeasureTextSize(_lblFsLeftTitle.Text, _lblFsLeftTitle.Font).Height + 2) : 22;
-                int descTop = 46 + titleH + 6;
-                int descW = Math.Max(200, leftW - 32);
-                // 固定一行高度：说明只写一句，文字怎么变卡片高度都不变，下面的卡片不会被压住
-                int persistH = (_lblFsPersist != null) ? Math.Max(18, MeasureTextSize("测试 Ag", _lblFsPersist.Font).Height + 4) : 20;
-                if (_lblFsPersist != null) _lblFsPersist.AutoEllipsis = true;
-                _cardFrameSync.Height = descTop + persistH + 10;
+                _cardFrameSync.Left = 0; _cardFrameSync.Top = leftY; _cardFrameSync.Width = leftW;
+                if (_lblSensorMode != null) _lblSensorMode.Visible = false;
+                int cy = _cardFrameSync.ContentTop;
+                int tglW = UiTheme.S(46), tglH = UiTheme.S(24);
+                int titleW = Math.Max(UiTheme.S(140), leftW - pad * 2 - tglW - UiTheme.S(10));
+                int titleH = (_lblFsLeftTitle != null) ? MeasureWrappedHeight(_lblFsLeftTitle.Text, _lblFsLeftTitle.Font, titleW, tglH) : tglH;
+                if (_lblFsLeftTitle != null) _lblFsLeftTitle.SetBounds(pad, cy, titleW, titleH);
+                if (_tglFrameSync != null) _tglFrameSync.SetBounds(leftW - pad - tglW, cy + Math.Max(0, (titleH - tglH) / 2), tglW, tglH);
+                cy += Math.Max(titleH, tglH) + UiTheme.S(6);
 
-                if (_lblFsLeftTitle != null) { _lblFsLeftTitle.Location = new Point(16, 46); _lblFsLeftTitle.Width = Math.Max(160, leftW - 96); }
-                if (_tglFrameSync != null) _tglFrameSync.Location = new Point(leftW - 64, 44);
-                if (_lblFsPersist != null) { _lblFsPersist.Location = new Point(16, descTop); _lblFsPersist.Size = new Size(descW, persistH); }
+                if (_lblFsPersist != null)
+                {
+                    int descW = Math.Max(UiTheme.S(180), leftW - pad * 2);
+                    int persistH = MeasureWrappedHeight(_lblFsPersist.Text, _lblFsPersist.Font, descW, UiTheme.S(20));
+                    _lblFsPersist.AutoEllipsis = false;
+                    _lblFsPersist.SetBounds(pad, cy, descW, persistH);
+                    cy += persistH;
+                }
                 if (_fsSepLine != null) _fsSepLine.Visible = false;
                 if (_lblFsRightTitle != null) _lblFsRightTitle.Visible = false;
                 if (_lbl16kPersist != null) _lbl16kPersist.Visible = false;
                 if (_tglOc16k != null) _tglOc16k.Visible = false;
-                if (_cardFrameSync.Visible) leftY = _cardFrameSync.Bottom + 14;
+                _cardFrameSync.Height = cy + UiTheme.S(12);
+                leftY = _cardFrameSync.Bottom + gap;
             }
 
             if (_cardPresetHub != null)
             {
-                _cardPresetHub.Left = 0;
-                _cardPresetHub.Top = leftY;
-                _cardPresetHub.Width = leftW;
-                int pCardW = Math.Max(200, (leftW - 32 - 12) / 2);
-                int pCardH = Math.Max(78, (int)Math.Ceiling(76f * scale));
-                _cardPresetHub.Height = 50 + 2 * pCardH + 24;
+                _cardPresetHub.Left = 0; _cardPresetHub.Top = leftY; _cardPresetHub.Width = leftW;
+                int cy = _cardPresetHub.ContentTop;
+                int innerW = Math.Max(UiTheme.S(200), leftW - pad * 2);
+                int pGap = UiTheme.S(10);
+                bool oneColPreset = (innerW < UiTheme.S(430));
+                int cols = oneColPreset ? 1 : 2;
+                int pCardW = oneColPreset ? innerW : (innerW - pGap) / 2;
+                int pCardH = UiTheme.S(78);
+                for (int i = 0; i < 4; i++)
+                    if (_presetBtns[i] != null) pCardH = Math.Max(pCardH, _presetBtns[i].MeasureRecommendedHeight(pCardW));
                 for (int i = 0; i < 4; i++)
                 {
                     if (_presetBtns[i] == null) continue;
-                    int col = i % 2, row = i / 2;
-                    _presetBtns[i].Location = new Point(16 + col * (pCardW + 12), 50 + row * (pCardH + 10));
-                    _presetBtns[i].Size = new Size(pCardW, pCardH);
+                    int col = i % cols, row = i / cols;
+                    _presetBtns[i].SetBounds(pad + col * (pCardW + pGap), cy + row * (pCardH + pGap), pCardW, pCardH);
                 }
-                leftY = _cardPresetHub.Bottom + 14;
+                int rows = oneColPreset ? 4 : 2;
+                _cardPresetHub.Height = cy + rows * pCardH + (rows - 1) * pGap + UiTheme.S(12);
+                leftY = _cardPresetHub.Bottom + gap;
             }
 
             int rightY = singleCol ? leftY : 0;
 
             if (_cardDpi != null)
             {
-                _cardDpi.Left = rightX;
-                _cardDpi.Top = rightY;
-                _cardDpi.Width = rightW;
+                _cardDpi.Left = rightX; _cardDpi.Top = rightY; _cardDpi.Width = rightW;
+                int cy = _cardDpi.ContentTop;
+                int btnH = Math.Max(UiTheme.S(26), (_btnAddStage != null ? MeasureTextSize(_btnAddStage.Text, _btnAddStage.Font).Height + UiTheme.S(10) : UiTheme.S(26)));
+                int delW = (_btnDelStage != null) ? Math.Max(UiTheme.S(70), MeasureTextSize(_btnDelStage.Text, _btnDelStage.Font).Width + UiTheme.S(18)) : UiTheme.S(72);
+                int addW = (_btnAddStage != null) ? Math.Max(UiTheme.S(70), MeasureTextSize(_btnAddStage.Text, _btnAddStage.Font).Width + UiTheme.S(18)) : UiTheme.S(72);
+                if (_chkSplitXY != null) _chkSplitXY.Location = new Point(pad, cy + UiTheme.S(2));
+                if (_chkDpiStep1 != null && _chkSplitXY != null) _chkDpiStep1.Location = new Point(_chkSplitXY.Right + UiTheme.S(12), cy + UiTheme.S(2));
+                int chkRight = (_chkDpiStep1 != null) ? _chkDpiStep1.Right : UiTheme.S(180);
+                int btnTop = (rightW - pad - delW - UiTheme.S(8) - addW < chkRight + UiTheme.S(8))
+                    ? (cy + Math.Max(UiTheme.S(24), _chkSplitXY != null ? _chkSplitXY.Height : UiTheme.S(22)) + UiTheme.S(6))
+                    : cy;
+                if (_btnDelStage != null) _btnDelStage.SetBounds(rightW - pad - delW, btnTop, delW, btnH);
+                if (_btnAddStage != null) _btnAddStage.SetBounds(rightW - pad - delW - UiTheme.S(8) - addW, btnTop, addW, btnH);
 
-                int btnH = Math.Max(26, (_btnAddStage != null ? MeasureTextSize(_btnAddStage.Text, _btnAddStage.Font).Height + 10 : 26));
-                int delW = (_btnDelStage != null) ? Math.Max(72, MeasureTextSize(_btnDelStage.Text, _btnDelStage.Font).Width + 18) : 72;
-                int addW = (_btnAddStage != null) ? Math.Max(72, MeasureTextSize(_btnAddStage.Text, _btnAddStage.Font).Width + 18) : 72;
-                int chkTop = 48;
-                if (_chkSplitXY != null) _chkSplitXY.Location = new Point(16, chkTop);
-                if (_chkDpiStep1 != null && _chkSplitXY != null)
-                    _chkDpiStep1.Location = new Point(_chkSplitXY.Right + 12, chkTop);
-
-                int btnTop = 45;
-                int addLeft = rightW - 16 - delW - 8 - addW;
-                int chkRight = (_chkDpiStep1 != null) ? _chkDpiStep1.Right : 180;
-                if (addLeft < chkRight + 8)
-                {
-                    // 极端窄宽下把增删按钮自然排到复选框下方，杜绝互相重叠
-                    btnTop = chkTop + Math.Max(22, (_chkSplitXY != null ? _chkSplitXY.Height : 20)) + 6;
-                }
-                if (_btnDelStage != null) { _btnDelStage.Size = new Size(delW, btnH); _btnDelStage.Location = new Point(rightW - 16 - delW, btnTop); }
-                if (_btnAddStage != null) { _btnAddStage.Size = new Size(addW, btnH); _btnAddStage.Location = new Point(rightW - 16 - delW - 8 - addW, btnTop); }
-
-                int rowsTop = Math.Max(80, Math.Max(_btnDelStage != null ? _btnDelStage.Bottom : 72, _chkSplitXY != null ? _chkSplitXY.Bottom : 72) + 8);
-                int rowW = rightW - 28;
-                int sampleNumH = (_dpiX[0] != null) ? _dpiX[0].Height : 24;
-                int sampleRadH = (_dpiRadios[0] != null) ? _dpiRadios[0].Height : 22;
-                int rowH = Math.Max(32, Math.Max(sampleNumH, sampleRadH) + 8);
-                int rowStep = rowH + 4;
-                int radW = (_dpiRadios[0] != null) ? (MeasureTextSize(L("档位5", "S5"), _dpiRadios[0].Font).Width + 28) : 68;
-                int lblW = (_dpiLblX[0] != null) ? (MeasureTextSize("X:", _dpiLblX[0].Font).Width + 4) : 22;
-                int numW = Math.Max(82, Math.Min(138, (rowW - radW - lblW * 2 - 42) / 2));
-                int xLx = 10 + radW + 6;
-                int xNx = xLx + lblW + 2;
-                int xLy = xNx + numW + 12;
-                int xNy = xLy + lblW + 2;
-                if (xNy + numW > rowW - 8)
-                {
-                    numW = Math.Max(74, (rowW - 8 - xLx - lblW * 2 - 16) / 2);
-                    xNx = xLx + lblW + 2;
-                    xLy = xNx + numW + 10;
-                    xNy = xLy + lblW + 2;
-                }
+                cy = Math.Max(_btnDelStage != null ? _btnDelStage.Bottom : cy + btnH, _chkSplitXY != null ? _chkSplitXY.Bottom : cy + UiTheme.S(24)) + UiTheme.S(8);
+                int rowW = rightW - pad * 2 + UiTheme.S(4);
+                int sampleNumH = (_dpiX[0] != null) ? _dpiX[0].Height : UiTheme.S(24);
+                int sampleRadH = (_dpiRadios[0] != null) ? _dpiRadios[0].Height : UiTheme.S(22);
+                int rowH = Math.Max(UiTheme.S(34), Math.Max(sampleNumH, sampleRadH) + UiTheme.S(8));
+                int rowStep = rowH + UiTheme.S(4);
+                int radW = (_dpiRadios[0] != null) ? (MeasureTextSize(L("档位5", "S5"), _dpiRadios[0].Font).Width + UiTheme.S(28)) : UiTheme.S(68);
+                int lblW = (_dpiLblX[0] != null) ? (MeasureTextSize("X:", _dpiLblX[0].Font).Width + UiTheme.S(4)) : UiTheme.S(22);
+                int numW = Math.Max(UiTheme.S(70), Math.Min(UiTheme.S(142), (rowW - radW - lblW * 2 - UiTheme.S(38)) / 2));
+                int xLx = UiTheme.S(8) + radW + UiTheme.S(6), xNx = xLx + lblW + UiTheme.S(2), xLy = xNx + numW + UiTheme.S(10), xNy = xLy + lblW + UiTheme.S(2);
                 for (int i = 0; i < 5; i++)
                 {
                     if (_dpiRows[i] == null) continue;
-                    _dpiRows[i].Location = new Point(14, rowsTop + i * rowStep);
-                    _dpiRows[i].Size = new Size(rowW, rowH);
-                    if (_dpiRadios[i] != null)
-                    {
-                        _dpiRadios[i].Width = radW;
-                        _dpiRadios[i].Top = Math.Max(2, (rowH - _dpiRadios[i].Height) / 2);
-                    }
-                    if (_dpiLblX[i] != null)
-                    {
-                        _dpiLblX[i].Left = xLx;
-                        _dpiLblX[i].Top = Math.Max(2, (rowH - _dpiLblX[i].Height) / 2);
-                    }
-                    if (_dpiX[i] != null)
-                    {
-                        _dpiX[i].Left = xNx;
-                        _dpiX[i].Width = numW;
-                        _dpiX[i].Top = Math.Max(2, (rowH - _dpiX[i].Height) / 2);
-                    }
-                    if (_dpiLblY[i] != null)
-                    {
-                        _dpiLblY[i].Left = xLy;
-                        _dpiLblY[i].Top = Math.Max(2, (rowH - _dpiLblY[i].Height) / 2);
-                    }
-                    if (_dpiY[i] != null)
-                    {
-                        _dpiY[i].Left = xNy;
-                        _dpiY[i].Width = numW;
-                        _dpiY[i].Top = Math.Max(2, (rowH - _dpiY[i].Height) / 2);
-                    }
+                    _dpiRows[i].SetBounds(pad - UiTheme.S(2), cy + i * rowStep, rowW, rowH);
+                    if (_dpiRadios[i] != null) _dpiRadios[i].SetBounds(UiTheme.S(8), Math.Max(2, (rowH - sampleRadH) / 2), radW, sampleRadH);
+                    if (_dpiLblX[i] != null) { _dpiLblX[i].Left = xLx; _dpiLblX[i].Top = Math.Max(2, (rowH - _dpiLblX[i].Height) / 2); }
+                    if (_dpiX[i] != null) { _dpiX[i].Left = xNx; _dpiX[i].Width = numW; _dpiX[i].Top = Math.Max(2, (rowH - sampleNumH) / 2); }
+                    if (_dpiLblY[i] != null) { _dpiLblY[i].Left = xLy; _dpiLblY[i].Top = Math.Max(2, (rowH - _dpiLblY[i].Height) / 2); }
+                    if (_dpiY[i] != null) { _dpiY[i].Left = xNy; _dpiY[i].Width = numW; _dpiY[i].Top = Math.Max(2, (rowH - sampleNumH) / 2); }
                 }
-                _cardDpi.Height = rowsTop + 5 * rowStep + 10;
-                rightY = _cardDpi.Bottom + 14;
+                int activeStages = Math.Max(1, Math.Min(5, _stageCount));
+                _cardDpi.Height = cy + activeStages * rowStep + UiTheme.S(10);
+                rightY = _cardDpi.Bottom + gap;
             }
 
             if (_cardLod != null)
             {
-                _cardLod.Left = rightX;
-                _cardLod.Top = rightY;
-                _cardLod.Width = rightW;
+                _cardLod.Left = rightX; _cardLod.Top = rightY; _cardLod.Width = rightW;
+                int cy = _cardLod.ContentTop;
+                if (_radLodSym != null) _radLodSym.Location = new Point(pad, cy);
+                if (_radLodAsym != null && _radLodSym != null) _radLodAsym.Location = new Point(_radLodSym.Right + UiTheme.S(16), cy);
+                cy += Math.Max(UiTheme.S(24), _radLodSym != null ? _radLodSym.Height : UiTheme.S(22)) + UiTheme.S(8);
 
-                if (_radLodSym != null) _radLodSym.Location = new Point(16, 48);
-                if (_radLodAsym != null && _radLodSym != null)
-                    _radLodAsym.Location = new Point(_radLodSym.Right + 16, 48);
-
-                int titleW1 = (_lblLodLiftTitle != null) ? MeasureTextSize(_lblLodLiftTitle.Text, _lblLodLiftTitle.Font).Width : 64;
-                int titleW2 = (_lblLodLandTitle != null) ? MeasureTextSize(_lblLodLandTitle.Text, _lblLodLandTitle.Font).Width : 64;
-                int titleW = Math.Max(64, Math.Max(titleW1, titleW2) + 8);
-
-                // 按最宽数值文本实测像素宽（彻底杜绝 125%/150% DPI 下「≈1.7mm / ≈3.0mm」被截断）
+                int titleW = Math.Max(UiTheme.S(64), Math.Max(_lblLodLiftTitle != null ? MeasureTextSize(_lblLodLiftTitle.Text, _lblLodLiftTitle.Font).Width : UiTheme.S(64), _lblLodLandTitle != null ? MeasureTextSize(_lblLodLandTitle.Text, _lblLodLandTitle.Font).Width : UiTheme.S(64)) + UiTheme.S(8));
                 Font lodValFont = (_lblLodLiftVal != null) ? _lblLodLiftVal.Font : Font;
-                Size valSampleSz = MeasureTextSize(L("26 级 (≈3.0mm)", "Lv.26 (~3.0mm)"), lodValFont);
-                int valW = Math.Max(128, valSampleSz.Width + 12);
-                int valH = Math.Max(22, valSampleSz.Height + 4);
-                int titleH = (_lblLodLiftTitle != null) ? Math.Max(20, MeasureTextSize(_lblLodLiftTitle.Text, _lblLodLiftTitle.Font).Height + 4) : 20;
+                Size valSz = MeasureTextSize(L("26 级 (≈3.0mm)", "Lv.26 (~3.0mm)"), lodValFont);
+                int valW = Math.Max(UiTheme.S(120), valSz.Width + UiTheme.S(12));
+                int valH = Math.Max(UiTheme.S(22), valSz.Height + UiTheme.S(4));
+                int sldH = SmoothSlider.RecommendedHeight(true);
+                int lodRowH = Math.Max(sldH, valH) + UiTheme.S(4);
+                int sldX = pad + titleW + UiTheme.S(6), valLeft = rightW - pad - valW, sldW = Math.Max(UiTheme.S(76), valLeft - sldX - UiTheme.S(8));
 
-                int sldX = 16 + titleW + 6;
-                int valLeft = rightW - 16 - valW;
-                int sldW = Math.Max(80, valLeft - sldX - 8);
+                if (_cmbLodPreset != null) { _cmbLodPreset.Location = new Point(pad, cy); _cmbLodPreset.Width = Math.Min(UiTheme.S(340), Math.Max(UiTheme.S(200), rightW - pad * 2)); }
+                if (_lblLodLiftTitle != null) _lblLodLiftTitle.SetBounds(pad, cy + (lodRowH - valH) / 2, titleW, valH);
+                if (_sldLodLift != null) _sldLodLift.SetBounds(sldX, cy + (lodRowH - sldH) / 2, sldW, sldH);
+                if (_lblLodLiftVal != null) _lblLodLiftVal.SetBounds(valLeft, cy + (lodRowH - valH) / 2, valW, valH);
+                cy += lodRowH + UiTheme.S(4);
 
-                int radBottom = (_radLodSym != null) ? _radLodSym.Bottom : 70;
-                int lodRowH = Math.Max(32, Math.Max(valH, titleH) + 8);
-                int row1Y = Math.Max(78, radBottom + 8);
-                int row2Y = row1Y + lodRowH + 4;
+                if (_lblLodLandTitle != null) _lblLodLandTitle.SetBounds(pad, cy + (lodRowH - valH) / 2, titleW, valH);
+                if (_sldLodLand != null) _sldLodLand.SetBounds(sldX, cy + (lodRowH - sldH) / 2, sldW, sldH);
+                if (_lblLodLandVal != null) _lblLodLandVal.SetBounds(valLeft, cy + (lodRowH - valH) / 2, valW, valH);
+                cy += lodRowH;
 
-                if (_lblLodLiftTitle != null) { _lblLodLiftTitle.Location = new Point(16, row1Y + Math.Max(0, (lodRowH - titleH) / 2)); _lblLodLiftTitle.Size = new Size(titleW, titleH); }
-                if (_lblLodLandTitle != null) { _lblLodLandTitle.Location = new Point(16, row2Y + Math.Max(0, (lodRowH - titleH) / 2)); _lblLodLandTitle.Size = new Size(titleW, titleH); }
-                if (_sldLodLift != null) { _sldLodLift.Location = new Point(sldX, row1Y + Math.Max(0, (lodRowH - 30) / 2)); _sldLodLift.Size = new Size(sldW, 30); }
-                if (_sldLodLand != null) { _sldLodLand.Location = new Point(sldX, row2Y + Math.Max(0, (lodRowH - 30) / 2)); _sldLodLand.Size = new Size(sldW, 30); }
-                if (_lblLodLiftVal != null) { _lblLodLiftVal.Location = new Point(valLeft, row1Y + Math.Max(0, (lodRowH - valH) / 2)); _lblLodLiftVal.Size = new Size(valW, valH); }
-                if (_lblLodLandVal != null) { _lblLodLandVal.Location = new Point(valLeft, row2Y + Math.Max(0, (lodRowH - valH) / 2)); _lblLodLandVal.Size = new Size(valW, valH); }
-                if (_cmbLodPreset != null) { _cmbLodPreset.Top = row1Y + 2; _cmbLodPreset.Width = Math.Min(340, Math.Max(220, rightW - 32)); }
-
-                _cardLod.Height = row2Y + lodRowH + 10;
-                rightY = _cardLod.Bottom + 14;
+                _cardLod.Height = cy + UiTheme.S(10);
+                rightY = _cardLod.Bottom + gap;
             }
 
             if (_cardPwr != null)
             {
-                _cardPwr.Left = rightX;
-                _cardPwr.Top = rightY;
-                _cardPwr.Width = rightW;
-                int numH = (_numSleep != null) ? _numSleep.Height : 24;
-                int pwrRowY = 48;
-                int pwrNumW = Math.Max(82, Math.Min(104, (int)Math.Round(96f * Math.Min(1.2f, scale))));
+                _cardPwr.Left = rightX; _cardPwr.Top = rightY; _cardPwr.Width = rightW;
+                int cy = _cardPwr.ContentTop;
+                int numH = (_numSleep != null) ? _numSleep.Height : UiTheme.S(24);
+                int pwrNumW = UiTheme.S(86);
                 if (_lblSleepTitle != null && _numSleep != null)
                 {
-                    _lblSleepTitle.Location = new Point(16, pwrRowY + Math.Max(0, (numH - _lblSleepTitle.Height) / 2));
-                    _numSleep.Location = new Point(_lblSleepTitle.Right + 8, pwrRowY);
-                    _numSleep.Width = pwrNumW;
+                    _lblSleepTitle.Location = new Point(pad, cy + Math.Max(0, (numH - _lblSleepTitle.Height) / 2));
+                    _numSleep.SetBounds(_lblSleepTitle.Right + UiTheme.S(6), cy, pwrNumW, numH);
                 }
                 if (_lblLowBatTitle != null && _numLowBat != null && _numSleep != null)
                 {
-                    int lbX = _numSleep.Right + 22;
-                    _lblLowBatTitle.Location = new Point(lbX, pwrRowY + Math.Max(0, (numH - _lblLowBatTitle.Height) / 2));
-                    _numLowBat.Location = new Point(_lblLowBatTitle.Right + 8, pwrRowY);
-                    _numLowBat.Width = Math.Min(pwrNumW, Math.Max(68, rightW - 16 - _numLowBat.Left));
+                    int needRight = _numSleep.Right + UiTheme.S(16) + _lblLowBatTitle.Width + UiTheme.S(6) + pwrNumW;
+                    if (needRight > rightW - pad)
+                    {
+                        cy += numH + UiTheme.S(8);
+                        _lblLowBatTitle.Location = new Point(pad, cy + Math.Max(0, (numH - _lblLowBatTitle.Height) / 2));
+                        _numLowBat.SetBounds(_lblLowBatTitle.Right + UiTheme.S(6), cy, pwrNumW, numH);
+                    }
+                    else
+                    {
+                        _lblLowBatTitle.Location = new Point(_numSleep.Right + UiTheme.S(16), cy + Math.Max(0, (numH - _lblLowBatTitle.Height) / 2));
+                        _numLowBat.SetBounds(_lblLowBatTitle.Right + UiTheme.S(6), cy, pwrNumW, numH);
+                    }
                 }
-                _cardPwr.Height = Math.Max(84, pwrRowY + numH + 16);
-                rightY = _cardPwr.Bottom + 14;
+                _cardPwr.Height = cy + numH + UiTheme.S(14);
+                rightY = _cardPwr.Bottom + gap;
             }
 
             if (_cardWinEpp != null)
             {
-                _cardWinEpp.Left = rightX;
-                _cardWinEpp.Top = rightY;
-                _cardWinEpp.Width = rightW;
-                int forceW = (_btnForceOffEppPerf != null) ? Math.Max(86, MeasureTextSize(_btnForceOffEppPerf.Text, _btnForceOffEppPerf.Font).Width + 18) : 86;
-                int forceH = (_btnForceOffEppPerf != null) ? Math.Max(28, MeasureTextSize(_btnForceOffEppPerf.Text, _btnForceOffEppPerf.Font).Height + 10) : 28;
-                if (_tglWinEppPerf != null) _tglWinEppPerf.Location = new Point(rightW - 60, 51);
-                if (_btnForceOffEppPerf != null) { _btnForceOffEppPerf.Size = new Size(forceW, forceH); _btnForceOffEppPerf.Location = new Point(rightW - 68 - forceW, 48); }
-                int eppTextRight = (_btnForceOffEppPerf != null && _btnForceOffEppPerf.Visible) ? (_btnForceOffEppPerf.Left - 8) : (rightW - 68);
-                int eppTextW = Math.Max(140, eppTextRight - 16);
-                int eppTextH = Math.Max(32, (int)Math.Ceiling(32f * scale));
-                if (_lblWinEppPerf != null) _lblWinEppPerf.Size = new Size(eppTextW, eppTextH);
-                _cardWinEpp.Height = Math.Max(88, 48 + Math.Max(eppTextH, forceH) + 12);
+                _cardWinEpp.Left = rightX; _cardWinEpp.Top = rightY; _cardWinEpp.Width = rightW;
+                int cy = _cardWinEpp.ContentTop;
+                int tglW = UiTheme.S(46), tglH = UiTheme.S(24);
+                int btnH = Math.Max(UiTheme.S(28), MeasureTextSize("强行关闭", Font).Height + UiTheme.S(10));
+                int forceW = (_btnForceOffEppPerf != null) ? Math.Max(UiTheme.S(84), MeasureTextSize(_btnForceOffEppPerf.Text, _btnForceOffEppPerf.Font).Width + UiTheme.S(18)) : UiTheme.S(86);
+                if (_tglWinEppPerf != null) _tglWinEppPerf.SetBounds(rightW - pad - tglW, cy + Math.Max(0, (btnH - tglH) / 2), tglW, tglH);
+                if (_btnForceOffEppPerf != null) _btnForceOffEppPerf.SetBounds(rightW - pad - tglW - UiTheme.S(8) - forceW, cy, forceW, btnH);
+                int eppRight = (_btnForceOffEppPerf != null && _btnForceOffEppPerf.Visible) ? (_btnForceOffEppPerf.Left - UiTheme.S(8)) : (rightW - pad - tglW - UiTheme.S(8));
+                int eppW = Math.Max(UiTheme.S(120), eppRight - pad);
+                int eppH = (_lblWinEppPerf != null) ? MeasureWrappedHeight(_lblWinEppPerf.Text, _lblWinEppPerf.Font, eppW, btnH) : btnH;
+                if (_lblWinEppPerf != null) _lblWinEppPerf.SetBounds(pad, cy, eppW, eppH);
+                _cardWinEpp.Height = cy + Math.Max(btnH, eppH) + UiTheme.S(12);
             }
+            } // end Page 0
 
-            // --- Page 1: 传感器精调（预设刻度滑轨 + 实时寄存器核对 + 无线 LED 纵向自适应排布） ---
+            // ================================================================
+            // Page 1: 传感器精调（全流式 curY 累加 · 零遮盖零切字）
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 1)
+            {
             int p1Y = 0;
             if (_cardFeelAdv != null)
             {
-                _cardFeelAdv.Top = p1Y;
-                _cardFeelAdv.Width = w;
-                if (_lblHookNotice != null) _lblHookNotice.Width = Math.Max(200, w - 380);
-                if (_btnToggleDev != null) _btnToggleDev.Left = w - 348;
-                if (_btnRestoreSensor != null) _btnRestoreSensor.Left = w - 206;
-                if (_lblDzVal != null) _lblDzVal.Left = w - 270;
-                if (_lblLandVal != null) _lblLandVal.Left = w - 270;
-                if (_sldDeadzone != null) _sldDeadzone.Width = w - 32;
-                if (_sldLanding != null) _sldLanding.Width = w - 32;
-                p1Y = _cardFeelAdv.Bottom + 14;
-            }
-            if (_cardLiveCheck != null)
-            {
-                _cardLiveCheck.Left = 0;
-                _cardLiveCheck.Top = p1Y;
-                _cardLiveCheck.Width = w;
-                int innerW = Math.Max(200, w - 32);
-                int curY = 48;
-                int btnH = Math.Max(32, (int)Math.Round(32f * scale));
-                int copyW = (_btnCopyLiveRegs != null) ? Math.Max(92, MeasureTextSize(_btnCopyLiveRegs.Text, _btnCopyLiveRegs.Font).Width + 20) : 96;
-                if (_btnReadLiveRegs != null) { _btnReadLiveRegs.Location = new Point(16, curY); _btnReadLiveRegs.Size = new Size(Math.Max(180, innerW - copyW - 10), btnH); }
-                if (_btnCopyLiveRegs != null) { _btnCopyLiveRegs.Location = new Point(w - 16 - copyW, curY); _btnCopyLiveRegs.Size = new Size(copyW, btnH); }
-                curY += btnH + 8;
+                _cardFeelAdv.Left = 0; _cardFeelAdv.Top = p1Y; _cardFeelAdv.Width = w;
+                int cy = _cardFeelAdv.ContentTop;
+                int btnH = Math.Max(UiTheme.S(28), MeasureTextSize("一键恢复 V4P 原厂基线", Font).Height + UiTheme.S(10));
+                int rstW = (_btnRestoreSensor != null) ? Math.Max(UiTheme.S(168), MeasureTextSize(_btnRestoreSensor.Text, _btnRestoreSensor.Font).Width + UiTheme.S(22)) : UiTheme.S(190);
+                int devW = (_btnToggleDev != null) ? Math.Max(UiTheme.S(124), MeasureTextSize(_btnToggleDev.Text, _btnToggleDev.Font).Width + UiTheme.S(22)) : 0;
+                int btnsTotalW = rstW + (devW > 0 ? devW + UiTheme.S(8) : 0);
 
-                bool sideBySide = innerW >= (int)(620 * Math.Min(1.25f, scale));
-                if (sideBySide)
+                if (innerFullW >= btnsTotalW + UiTheme.S(240))
                 {
-                    int colGap = 10;
-                    int colW = (innerW - colGap) / 2;
-                    int hL = (_lblLiveRegsCol != null) ? TextRenderer.MeasureText(_lblLiveRegsCol.Text, _lblLiveRegsCol.Font, new Size(colW - 16, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 16 : 60;
-                    int hR = (_lblPersistRegsCol != null) ? TextRenderer.MeasureText(_lblPersistRegsCol.Text, _lblPersistRegsCol.Font, new Size(colW - 16, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 16 : 60;
-                    int colH = Math.Max(60, Math.Max(hL, hR));
-                    if (_lblLiveRegsCol != null) { _lblLiveRegsCol.Location = new Point(16, curY); _lblLiveRegsCol.Size = new Size(colW, colH); }
-                    if (_lblPersistRegsCol != null) { _lblPersistRegsCol.Location = new Point(16 + colW + colGap, curY); _lblPersistRegsCol.Size = new Size(innerW - colW - colGap, colH); }
-                    curY += colH + 8;
+                    int noticeW = innerFullW - btnsTotalW - UiTheme.S(12);
+                    int nh = (_lblHookNotice != null) ? MeasureWrappedHeight(_lblHookNotice.Text, _lblHookNotice.Font, noticeW, btnH) : btnH;
+                    if (_lblHookNotice != null) _lblHookNotice.SetBounds(pad, cy, noticeW, nh);
+                    if (_btnRestoreSensor != null) _btnRestoreSensor.SetBounds(w - pad - rstW, cy, rstW, btnH);
+                    if (_btnToggleDev != null) _btnToggleDev.SetBounds(w - pad - rstW - UiTheme.S(8) - devW, cy, devW, btnH);
+                    cy += Math.Max(btnH, nh) + UiTheme.S(10);
                 }
                 else
                 {
-                    int hL = (_lblLiveRegsCol != null) ? Math.Max(54, TextRenderer.MeasureText(_lblLiveRegsCol.Text, _lblLiveRegsCol.Font, new Size(innerW - 16, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 16) : 54;
-                    if (_lblLiveRegsCol != null) { _lblLiveRegsCol.Location = new Point(16, curY); _lblLiveRegsCol.Size = new Size(innerW, hL); curY += hL + 6; }
-                    int hR = (_lblPersistRegsCol != null) ? Math.Max(54, TextRenderer.MeasureText(_lblPersistRegsCol.Text, _lblPersistRegsCol.Font, new Size(innerW - 16, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 16) : 54;
-                    if (_lblPersistRegsCol != null) { _lblPersistRegsCol.Location = new Point(16, curY); _lblPersistRegsCol.Size = new Size(innerW, hR); curY += hR + 8; }
+                    if (_lblHookNotice != null)
+                    {
+                        int nh = MeasureWrappedHeight(_lblHookNotice.Text, _lblHookNotice.Font, innerFullW, UiTheme.S(20));
+                        _lblHookNotice.SetBounds(pad, cy, innerFullW, nh);
+                        cy += nh + UiTheme.S(6);
+                    }
+                    int bx = pad;
+                    if (_btnToggleDev != null) { _btnToggleDev.SetBounds(bx, cy, devW, btnH); bx = _btnToggleDev.Right + UiTheme.S(8); }
+                    if (_btnRestoreSensor != null) _btnRestoreSensor.SetBounds(bx, cy, rstW, btnH);
+                    cy += btnH + UiTheme.S(10);
                 }
 
+                int sldFullH = SmoothSlider.RecommendedHeight(false);
+                Action<Label, Label, Label, SmoothSlider> placeSliderBlock = (lblTitle, lblDesc, lblVal, sld) => {
+                    int valW = (lblVal != null) ? Math.Max(UiTheme.S(180), MeasureTextSize(lblVal.Text + "   ", lblVal.Font).Width + UiTheme.S(12)) : UiTheme.S(200);
+                    valW = Math.Min(valW, innerFullW / 2);
+                    int tH = (lblTitle != null) ? Math.Max(UiTheme.S(20), MeasureTextSize(lblTitle.Text, lblTitle.Font).Height + UiTheme.S(2)) : UiTheme.S(20);
+                    int tW = (lblTitle != null) ? MeasureTextSize(lblTitle.Text, lblTitle.Font).Width + UiTheme.S(8) : UiTheme.S(80);
+                    if (lblTitle != null) lblTitle.SetBounds(pad, cy, tW, tH);
+                    if (lblVal != null) lblVal.SetBounds(w - pad - valW, cy, valW, tH);
+                    int descAvail = (w - pad - valW) - (pad + tW + UiTheme.S(8));
+                    int descNeed = (lblDesc != null) ? MeasureTextSize(lblDesc.Text, lblDesc.Font).Width + UiTheme.S(6) : 0;
+                    if (lblDesc != null)
+                    {
+                        if (descAvail >= descNeed)
+                        {
+                            lblDesc.SetBounds(pad + tW + UiTheme.S(6), cy + Math.Max(0, (tH - lblDesc.Height) / 2), descAvail, tH);
+                            cy += tH + UiTheme.S(4);
+                        }
+                        else
+                        {
+                            cy += tH + UiTheme.S(2);
+                            int dh = MeasureWrappedHeight(lblDesc.Text, lblDesc.Font, innerFullW, UiTheme.S(18));
+                            lblDesc.SetBounds(pad, cy, innerFullW, dh);
+                            cy += dh + UiTheme.S(3);
+                        }
+                    }
+                    else cy += tH + UiTheme.S(4);
+
+                    if (sld != null)
+                    {
+                        sld.SetBounds(pad, cy, innerFullW, sldFullH);
+                        cy += sldFullH + UiTheme.S(10);
+                    }
+                };
+
+                placeSliderBlock(_lblDzTitle, _lblDzDesc, _lblDzVal, _sldDeadzone);
+                placeSliderBlock(_lblLandTitle, _lblLandDesc, _lblLandVal, _sldLanding);
+
+                // 3 个复选框按实测宽度流式排布，窄窗自动折行
+                int chkH = Math.Max(UiTheme.S(22), (_chkDisableRest != null ? _chkDisableRest.Height : UiTheme.S(20)) + UiTheme.S(2));
+                CheckBox[] chks = new[] { _chkDisableRest, _chkAngleSnap, _chkDownshift };
+                int cx = pad;
+                for (int ci = 0; ci < chks.Length; ci++)
+                {
+                    var cb = chks[ci];
+                    if (cb == null) continue;
+                    int cw = MeasureTextSize(cb.Text, cb.Font).Width + UiTheme.S(28);
+                    if (cx > pad && cx + cw > w - pad) { cx = pad; cy += chkH + UiTheme.S(6); }
+                    cb.Location = new Point(cx, cy);
+                    cx += cw + UiTheme.S(16);
+                }
+                cy += chkH;
+                _cardFeelAdv.Height = cy + UiTheme.S(12);
+                p1Y = _cardFeelAdv.Bottom + gap;
+            }
+
+            if (_cardLiveCheck != null)
+            {
+                _cardLiveCheck.Left = 0; _cardLiveCheck.Top = p1Y; _cardLiveCheck.Width = w;
+                int cy = _cardLiveCheck.ContentTop;
+                int btnH = Math.Max(UiTheme.S(32), MeasureTextSize("读回实时寄存器", Font).Height + UiTheme.S(12));
+                int copyW = (_btnCopyLiveRegs != null) ? Math.Max(UiTheme.S(92), MeasureTextSize(_btnCopyLiveRegs.Text, _btnCopyLiveRegs.Font).Width + UiTheme.S(22)) : UiTheme.S(96);
+                if (_btnReadLiveRegs != null) _btnReadLiveRegs.SetBounds(pad, cy, Math.Max(UiTheme.S(160), innerFullW - copyW - UiTheme.S(10)), btnH);
+                if (_btnCopyLiveRegs != null) _btnCopyLiveRegs.SetBounds(w - pad - copyW, cy, copyW, btnH);
+                cy += btnH + UiTheme.S(8);
+
+                bool sideBySide = (innerFullW >= UiTheme.S(580));
+                if (sideBySide)
+                {
+                    int colGap = UiTheme.S(10), colW = (innerFullW - colGap) / 2;
+                    int hL = (_lblLiveRegsCol != null) ? Math.Max(UiTheme.S(64), MeasureWrappedHeight(_lblLiveRegsCol.Text, _lblLiveRegsCol.Font, colW - UiTheme.S(16), UiTheme.S(54)) + UiTheme.S(14)) : UiTheme.S(64);
+                    int hR = (_lblPersistRegsCol != null) ? Math.Max(UiTheme.S(64), MeasureWrappedHeight(_lblPersistRegsCol.Text, _lblPersistRegsCol.Font, colW - UiTheme.S(16), UiTheme.S(54)) + UiTheme.S(14)) : UiTheme.S(64);
+                    int colH = Math.Max(hL, hR);
+                    if (_lblLiveRegsCol != null) _lblLiveRegsCol.SetBounds(pad, cy, colW, colH);
+                    if (_lblPersistRegsCol != null) _lblPersistRegsCol.SetBounds(pad + colW + colGap, cy, innerFullW - colW - colGap, colH);
+                    cy += colH + UiTheme.S(8);
+                }
+                else
+                {
+                    if (_lblLiveRegsCol != null)
+                    {
+                        int hL = Math.Max(UiTheme.S(58), MeasureWrappedHeight(_lblLiveRegsCol.Text, _lblLiveRegsCol.Font, innerFullW - UiTheme.S(16), UiTheme.S(48)) + UiTheme.S(14));
+                        _lblLiveRegsCol.SetBounds(pad, cy, innerFullW, hL);
+                        cy += hL + UiTheme.S(6);
+                    }
+                    if (_lblPersistRegsCol != null)
+                    {
+                        int hR = Math.Max(UiTheme.S(58), MeasureWrappedHeight(_lblPersistRegsCol.Text, _lblPersistRegsCol.Font, innerFullW - UiTheme.S(16), UiTheme.S(48)) + UiTheme.S(14));
+                        _lblPersistRegsCol.SetBounds(pad, cy, innerFullW, hR);
+                        cy += hR + UiTheme.S(8);
+                    }
+                }
                 if (_lblAsyncSafetyHint != null)
                 {
-                    Size hsz = TextRenderer.MeasureText(_lblAsyncSafetyHint.Text, _lblAsyncSafetyHint.Font, new Size(innerW, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                    int hintH = Math.Max(28, hsz.Height + 6);
-                    _lblAsyncSafetyHint.Location = new Point(16, curY);
-                    _lblAsyncSafetyHint.Size = new Size(innerW, hintH);
-                    curY += hintH;
+                    int hh = MeasureWrappedHeight(_lblAsyncSafetyHint.Text, _lblAsyncSafetyHint.Font, innerFullW, UiTheme.S(30)) + UiTheme.S(6);
+                    _lblAsyncSafetyHint.SetBounds(pad, cy, innerFullW, hh);
+                    cy += hh;
                 }
-                _cardLiveCheck.Height = curY + 12;
-                p1Y = _cardLiveCheck.Bottom + 14;
-            }
-            if (_cardLed != null)
-            {
-                _cardLed.Top = p1Y;
-                _cardLed.Width = w;
-                int ledColW = Math.Max(160, (w - 32 - 32) / 3);
-                for (int i = 0; i < 3; i++)
-                {
-                    int lx = 16 + i * (ledColW + 16);
-                    if (_lblLedTitles[i] != null) _lblLedTitles[i].Left = lx;
-                    if (_cmbLeds[i] != null) { _cmbLeds[i].Left = lx; _cmbLeds[i].Width = ledColW; }
-                }
-                p1Y = _cardLed.Bottom + 14;
-            }
-            if (_cardTel != null)
-            {
-                _cardTel.Top = p1Y;
-                _cardTel.Width = w;
-                if (_cardTel.Visible) p1Y = _cardTel.Bottom + 14;
-            }
-            if (_cardDbg != null)
-            {
-                _cardDbg.Top = p1Y;
-                _cardDbg.Width = w;
+                _cardLiveCheck.Height = cy + UiTheme.S(16);
+                p1Y = _cardLiveCheck.Bottom + gap;
             }
 
-            // --- Page 2: 动态与角度（曲线画布随宽高拉伸） ---
+            if (_cardLed != null)
+            {
+                _cardLed.Left = 0; _cardLed.Top = p1Y; _cardLed.Width = w;
+                int cy = _cardLed.ContentTop;
+                int lblH = Math.Max(UiTheme.S(20), (_lblLedTitles[0] != null ? _lblLedTitles[0].Height : UiTheme.S(18)) + UiTheme.S(2));
+                int cmbH = (_cmbLeds[0] != null) ? _cmbLeds[0].Height : UiTheme.S(28);
+                bool stackLed = (innerFullW < UiTheme.S(500));
+                if (!stackLed)
+                {
+                    int lGap = UiTheme.S(14);
+                    int ledColW = Math.Max(UiTheme.S(130), (innerFullW - lGap * 2) / 3);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        int lx = pad + i * (ledColW + lGap);
+                        int lw = (i == 2) ? (w - pad - lx) : ledColW;
+                        if (_lblLedTitles[i] != null) _lblLedTitles[i].Location = new Point(lx, cy);
+                        if (_cmbLeds[i] != null) _cmbLeds[i].SetBounds(lx, cy + lblH + UiTheme.S(4), lw, cmbH);
+                    }
+                    cy += lblH + UiTheme.S(4) + cmbH;
+                }
+                else
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        if (_lblLedTitles[i] != null) _lblLedTitles[i].Location = new Point(pad, cy);
+                        cy += lblH + UiTheme.S(2);
+                        if (_cmbLeds[i] != null) _cmbLeds[i].SetBounds(pad, cy, innerFullW, cmbH);
+                        cy += cmbH + UiTheme.S(8);
+                    }
+                }
+                _cardLed.Height = cy + UiTheme.S(12);
+                p1Y = _cardLed.Bottom + gap;
+            }
+
+            if (_cardTel != null)
+            {
+                _cardTel.Left = 0; _cardTel.Top = p1Y; _cardTel.Width = w;
+                int cy = _cardTel.ContentTop;
+                int btnH = Math.Max(UiTheme.S(28), (_btnReadLiveTel != null ? MeasureTextSize(_btnReadLiveTel.Text, _btnReadLiveTel.Font).Height + UiTheme.S(10) : UiTheme.S(28)));
+                int btnW = (_btnReadLiveTel != null) ? Math.Max(UiTheme.S(110), MeasureTextSize(_btnReadLiveTel.Text, _btnReadLiveTel.Font).Width + UiTheme.S(20)) : UiTheme.S(118);
+                if (innerFullW >= btnW + UiTheme.S(240))
+                {
+                    int rw = innerFullW - btnW - UiTheme.S(10);
+                    int rh = (_lblSensorRegs != null) ? MeasureWrappedHeight(_lblSensorRegs.Text, _lblSensorRegs.Font, rw, btnH) : btnH;
+                    if (_lblSensorRegs != null) _lblSensorRegs.SetBounds(pad, cy, rw, rh);
+                    if (_btnReadLiveTel != null) _btnReadLiveTel.SetBounds(w - pad - btnW, cy, btnW, btnH);
+                    cy += Math.Max(btnH, rh);
+                }
+                else
+                {
+                    if (_lblSensorRegs != null)
+                    {
+                        int rh = MeasureWrappedHeight(_lblSensorRegs.Text, _lblSensorRegs.Font, innerFullW, UiTheme.S(22));
+                        _lblSensorRegs.SetBounds(pad, cy, innerFullW, rh);
+                        cy += rh + UiTheme.S(6);
+                    }
+                    if (_btnReadLiveTel != null) { _btnReadLiveTel.SetBounds(pad, cy, btnW, btnH); cy += btnH; }
+                }
+                _cardTel.Height = cy + UiTheme.S(12);
+                if (_cardTel.Visible) p1Y = _cardTel.Bottom + gap;
+            }
+
+            if (_cardDbg != null)
+            {
+                _cardDbg.Left = 0; _cardDbg.Top = p1Y; _cardDbg.Width = w;
+                int cy = _cardDbg.ContentTop;
+                int ctlH = Math.Max(UiTheme.S(28), (_numDbgBank != null ? _numDbgBank.Height + UiTheme.S(4) : UiTheme.S(28)));
+                int x = pad;
+                Action<Control, int> flowDbg = (ctl, cw) => {
+                    if (ctl == null) return;
+                    if (x + cw > w - pad && x > pad) { x = pad; cy += ctlH + UiTheme.S(8); }
+                    ctl.SetBounds(x, cy + Math.Max(0, (ctlH - ctl.Height) / 2), cw, ctl.Height);
+                    x += cw + UiTheme.S(8);
+                };
+                if (_lblDbgBank != null) flowDbg(_lblDbgBank, _lblDbgBank.Width);
+                if (_numDbgBank != null) flowDbg(_numDbgBank, UiTheme.S(60));
+                if (_lblDbgReg != null) flowDbg(_lblDbgReg, _lblDbgReg.Width);
+                if (_numDbgReg != null) flowDbg(_numDbgReg, UiTheme.S(68));
+                if (_lblDbgVal != null) flowDbg(_lblDbgVal, _lblDbgVal.Width);
+                if (_numDbgVal != null) flowDbg(_numDbgVal, UiTheme.S(68));
+                if (_btnDbgRead != null) { _btnDbgRead.Height = ctlH; flowDbg(_btnDbgRead, UiTheme.S(70)); }
+                if (_chkDbgUnlockWrite != null) flowDbg(_chkDbgUnlockWrite, MeasureTextSize(_chkDbgUnlockWrite.Text, _chkDbgUnlockWrite.Font).Width + UiTheme.S(24));
+                if (_btnDbgWrite != null) { _btnDbgWrite.Height = ctlH; flowDbg(_btnDbgWrite, UiTheme.S(70)); }
+                if (_lblDbgOut != null) { _lblDbgOut.Height = ctlH; flowDbg(_lblDbgOut, UiTheme.S(180)); }
+                _cardDbg.Height = cy + ctlH + UiTheme.S(12);
+            }
+            } // end Page 1
+
+            // ================================================================
+            // Page 2: 动态与角度（全流式 + 曲线画布自适应拉伸）
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 2)
+            {
+            int p2Y = 0;
             if (_cardAngle != null)
             {
-                _cardAngle.Width = w;
-                if (_sldAngle != null) _sldAngle.Width = Math.Max(260, w - 252);
-                if (_lblAngleVal != null) _lblAngleVal.Left = w - 224;
-                if (_btnAngleZero != null) _btnAngleZero.Left = w - 134;
+                _cardAngle.Left = 0; _cardAngle.Top = p2Y; _cardAngle.Width = w;
+                int cy = _cardAngle.ContentTop;
+                int sldH = SmoothSlider.RecommendedHeight(false);
+                int zeroW = (_btnAngleZero != null) ? Math.Max(UiTheme.S(104), MeasureTextSize(_btnAngleZero.Text, _btnAngleZero.Font).Width + UiTheme.S(20)) : UiTheme.S(118);
+                int valW = UiTheme.S(78);
+                int btnH = Math.Max(UiTheme.S(30), MeasureTextSize("归零 (0°)", Font).Height + UiTheme.S(10));
+                int sldW = Math.Max(UiTheme.S(180), innerFullW - zeroW - valW - UiTheme.S(20));
+                if (_sldAngle != null) _sldAngle.SetBounds(pad, cy, sldW, sldH);
+                if (_lblAngleVal != null) _lblAngleVal.SetBounds(pad + sldW + UiTheme.S(10), cy + Math.Max(0, (sldH - UiTheme.S(34)) / 2), valW, UiTheme.S(34));
+                if (_btnAngleZero != null) _btnAngleZero.SetBounds(w - pad - zeroW, cy + Math.Max(0, (sldH - btnH) / 2), zeroW, btnH);
+                _cardAngle.Height = cy + sldH + UiTheme.S(12);
+                p2Y = _cardAngle.Bottom + gap;
             }
             if (_cardDyn != null)
             {
-                int dynH = Math.Max(400, availH - 156);
-                _cardDyn.Size = new Size(w, dynH);
-                if (_btnCurveFlat != null) _btnCurveFlat.Left = w - 134;
-                if (_curveCanvas != null) _curveCanvas.Size = new Size(w - 32, Math.Max(260, dynH - 112));
+                _cardDyn.Left = 0; _cardDyn.Top = p2Y; _cardDyn.Width = w;
+                int cy = _cardDyn.ContentTop;
+                int rowH = Math.Max(UiTheme.S(30), _cmbDynMode != null ? _cmbDynMode.Height + UiTheme.S(2) : UiTheme.S(30));
+                int x = pad;
+                Action<Control, int> flowDyn = (ctl, cw) => {
+                    if (ctl == null) return;
+                    if (x + cw > w - pad && x > pad) { x = pad; cy += rowH + UiTheme.S(8); }
+                    ctl.SetBounds(x, cy + Math.Max(0, (rowH - ctl.Height) / 2), cw, ctl.Height);
+                    x += cw + UiTheme.S(10);
+                };
+                if (_chkDynEn != null) flowDyn(_chkDynEn, MeasureTextSize(_chkDynEn.Text, _chkDynEn.Font).Width + UiTheme.S(26));
+                if (_lblDynModeTitle != null) flowDyn(_lblDynModeTitle, _lblDynModeTitle.Width);
+                if (_cmbDynMode != null) flowDyn(_cmbDynMode, UiTheme.S(190));
+                if (_lblDynThreshTitle != null) flowDyn(_lblDynThreshTitle, _lblDynThreshTitle.Width);
+                if (_numDynThresh != null) flowDyn(_numDynThresh, UiTheme.S(86));
+                if (_btnCurveFlat != null)
+                {
+                    int fw = Math.Max(UiTheme.S(104), MeasureTextSize(_btnCurveFlat.Text, _btnCurveFlat.Font).Width + UiTheme.S(20));
+                    _btnCurveFlat.Height = rowH;
+                    if (w - pad - fw >= x) _btnCurveFlat.SetBounds(w - pad - fw, cy, fw, rowH);
+                    else { cy += rowH + UiTheme.S(8); _btnCurveFlat.SetBounds(pad, cy, fw, rowH); }
+                }
+                cy += rowH + UiTheme.S(10);
+                int canvasH = Math.Max(UiTheme.S(260), availH - p2Y - cy - UiTheme.S(22));
+                if (_curveCanvas != null) _curveCanvas.SetBounds(pad, cy, innerFullW, canvasH);
+                _cardDyn.Height = cy + canvasH + UiTheme.S(14);
             }
+            } // end Page 2
 
-            // --- Page 3: 按键与宏 ---
-            RelayoutKeysAndMacrosPage(w);
+            // ================================================================
+            // Page 3: 按键与宏
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 3)
+                RelayoutKeysAndMacrosPage(w);
 
-            // --- Page 4: 8K 实测与配对 ---
+            // ================================================================
+            // Page 4: 8K 实测与配对（全流式）
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 4)
+            {
+            int p4Y = 0;
             if (_cardRaw != null)
             {
-                _cardRaw.Width = w;
-                if (_btnRawReset != null) _btnRawReset.Left = w - 118;
-                if (_lblRawStats != null) _lblRawStats.Width = w - 32;
-                if (_timingGraph != null) _timingGraph.Width = w - 32;
+                _cardRaw.Left = 0; _cardRaw.Top = p4Y; _cardRaw.Width = w;
+                int cy = _cardRaw.ContentTop;
+                int btnH = Math.Max(UiTheme.S(28), MeasureTextSize("清零统计", Font).Height + UiTheme.S(10));
+                int rstW = (_btnRawReset != null) ? Math.Max(UiTheme.S(92), MeasureTextSize(_btnRawReset.Text, _btnRawReset.Font).Width + UiTheme.S(20)) : UiTheme.S(102);
+                if (_chkRawMeasure != null) _chkRawMeasure.Location = new Point(pad, cy + UiTheme.S(3));
+                if (_btnRawReset != null) _btnRawReset.SetBounds(w - pad - rstW, cy, rstW, btnH);
+                cy += Math.Max(btnH, _chkRawMeasure != null ? _chkRawMeasure.Height + UiTheme.S(4) : btnH) + UiTheme.S(6);
+                if (_lblRawStats != null)
+                {
+                    int sh = MeasureWrappedHeight(_lblRawStats.Text, _lblRawStats.Font, innerFullW, UiTheme.S(24));
+                    _lblRawStats.SetBounds(pad, cy, innerFullW, sh);
+                    cy += sh + UiTheme.S(8);
+                }
+                int graphH = UiTheme.S(168);
+                if (_timingGraph != null) { _timingGraph.SetBounds(pad, cy, innerFullW, graphH); cy += graphH; }
+                _cardRaw.Height = cy + UiTheme.S(12);
+                p4Y = _cardRaw.Bottom + gap;
             }
             if (_cardMatcher != null)
             {
-                _cardMatcher.Width = w;
-                if (_btnOpenMatcher != null) _btnOpenMatcher.Left = w - _btnOpenMatcher.Width - 18;
-                if (_lblMatcherHint != null) _lblMatcherHint.Width = Math.Max(200, w - 236);
-            }
-            if (_pages[4] != null)
-            {
-                foreach (Control c in _pages[4].Controls)
+                _cardMatcher.Left = 0; _cardMatcher.Top = p4Y; _cardMatcher.Width = w;
+                int cy = _cardMatcher.ContentTop;
+                int btnW = (_btnOpenMatcher != null) ? Math.Max(UiTheme.S(172), MeasureTextSize(_btnOpenMatcher.Text, _btnOpenMatcher.Font).Width + UiTheme.S(24)) : UiTheme.S(186);
+                int btnH = Math.Max(UiTheme.S(42), MeasureTextSize("启动", Font).Height + UiTheme.S(18));
+                if (innerFullW >= btnW + UiTheme.S(220))
                 {
-                    var cp = c as CardPanel;
-                    if (cp != null && cp != _cardRaw && cp != _cardBtnsRo && cp != _cardMatcher) cp.Width = w;
+                    int hw = innerFullW - btnW - UiTheme.S(14);
+                    int hh = (_lblMatcherHint != null) ? MeasureWrappedHeight(_lblMatcherHint.Text, _lblMatcherHint.Font, hw, btnH) : btnH;
+                    if (_lblMatcherHint != null) _lblMatcherHint.SetBounds(pad, cy, hw, hh);
+                    if (_btnOpenMatcher != null) _btnOpenMatcher.SetBounds(w - pad - btnW, cy + Math.Max(0, (hh - btnH) / 2), btnW, btnH);
+                    cy += Math.Max(btnH, hh);
                 }
+                else
+                {
+                    if (_lblMatcherHint != null)
+                    {
+                        int hh = MeasureWrappedHeight(_lblMatcherHint.Text, _lblMatcherHint.Font, innerFullW, UiTheme.S(36));
+                        _lblMatcherHint.SetBounds(pad, cy, innerFullW, hh);
+                        cy += hh + UiTheme.S(8);
+                    }
+                    if (_btnOpenMatcher != null) { _btnOpenMatcher.SetBounds(pad, cy, btnW, btnH); cy += btnH; }
+                }
+                _cardMatcher.Height = cy + UiTheme.S(12);
+                p4Y = _cardMatcher.Bottom + gap;
             }
             if (_cardBtnsRo != null)
             {
-                _cardBtnsRo.Width = w;
-                if (_lvButtons != null) _lvButtons.Width = w - 32;
+                _cardBtnsRo.Left = 0; _cardBtnsRo.Top = p4Y; _cardBtnsRo.Width = w;
+                int cy = _cardBtnsRo.ContentTop;
+                int lvH = UiTheme.S(172);
+                if (_lvButtons != null) { _lvButtons.SetBounds(pad, cy, innerFullW, lvH); cy += lvH; }
+                _cardBtnsRo.Height = cy + UiTheme.S(12);
             }
+            } // end Page 4
 
-            // --- Page 5: 固件与更新 ---
+            // ================================================================
+            // Page 5: 固件与更新（置顶免责条 + 原厂硬件白名单校验 + 流式布局）
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 5)
+            {
+            int p5Y = 0;
+            if (_cardFwNotice != null)
+            {
+                _cardFwNotice.Left = 0; _cardFwNotice.Top = p5Y; _cardFwNotice.Width = w;
+                int cy = _cardFwNotice.ContentTop;
+                int btnH = Math.Max(UiTheme.S(34), MeasureTextSize("🔍 原厂硬件白名单校验", Font).Height + UiTheme.S(14));
+                int btnW = (_btnVerifyHardware != null) ? Math.Max(UiTheme.S(184), MeasureTextSize(_btnVerifyHardware.Text, _btnVerifyHardware.Font).Width + UiTheme.S(26)) : UiTheme.S(196);
+                if (innerFullW >= btnW + UiTheme.S(260))
+                {
+                    int txtW = innerFullW - btnW - UiTheme.S(16);
+                    int th = (_lblFwDisclaimer != null) ? MeasureWrappedHeight(_lblFwDisclaimer.Text, _lblFwDisclaimer.Font, txtW, btnH) : btnH;
+                    if (_lblFwDisclaimer != null) _lblFwDisclaimer.SetBounds(pad, cy, txtW, th);
+                    if (_btnVerifyHardware != null) _btnVerifyHardware.SetBounds(w - pad - btnW, cy + Math.Max(0, (th - btnH) / 2), btnW, btnH);
+                    cy += Math.Max(th, btnH);
+                }
+                else
+                {
+                    if (_lblFwDisclaimer != null)
+                    {
+                        int th = MeasureWrappedHeight(_lblFwDisclaimer.Text, _lblFwDisclaimer.Font, innerFullW, UiTheme.S(44));
+                        _lblFwDisclaimer.SetBounds(pad, cy, innerFullW, th);
+                        cy += th + UiTheme.S(8);
+                    }
+                    if (_btnVerifyHardware != null) { _btnVerifyHardware.SetBounds(pad, cy, btnW, btnH); cy += btnH; }
+                }
+                _cardFwNotice.Height = cy + UiTheme.S(12);
+                p5Y = _cardFwNotice.Bottom + gap;
+            }
             if (_cardFwCur != null)
             {
-                _cardFwCur.Width = w;
-                if (_lblFwDongle != null) _lblFwDongle.Left = w - _lblFwDongle.Width - 16;
-                if (_lblFwConnHint != null) _lblFwConnHint.Width = w - 32;
+                _cardFwCur.Left = 0; _cardFwCur.Top = p5Y; _cardFwCur.Width = w;
+                int cy = _cardFwCur.ContentTop;
+                int bigH = (_lblFwCurBig != null) ? Math.Max(UiTheme.S(30), MeasureTextSize("v1.13.00", _lblFwCurBig.Font).Height + UiTheme.S(4)) : UiTheme.S(30);
+                int dongleW = (_lblFwDongle != null) ? Math.Max(UiTheme.S(160), MeasureTextSize(_lblFwDongle.Text + "  ", _lblFwDongle.Font).Width + UiTheme.S(10)) : UiTheme.S(180);
+                if (innerFullW >= dongleW + UiTheme.S(260))
+                {
+                    if (_lblFwCurBig != null) _lblFwCurBig.SetBounds(pad, cy, innerFullW - dongleW - UiTheme.S(10), bigH);
+                    if (_lblFwDongle != null) _lblFwDongle.SetBounds(w - pad - dongleW, cy + Math.Max(0, (bigH - UiTheme.S(24)) / 2), dongleW, UiTheme.S(24));
+                    cy += bigH + UiTheme.S(6);
+                }
+                else
+                {
+                    if (_lblFwCurBig != null) { _lblFwCurBig.SetBounds(pad, cy, innerFullW, bigH); cy += bigH + UiTheme.S(4); }
+                    if (_lblFwDongle != null) { _lblFwDongle.SetBounds(pad, cy, innerFullW, UiTheme.S(22)); cy += UiTheme.S(24); }
+                }
+                if (_lblFwConnHint != null)
+                {
+                    int ch = MeasureWrappedHeight(_lblFwConnHint.Text, _lblFwConnHint.Font, innerFullW, UiTheme.S(22));
+                    _lblFwConnHint.SetBounds(pad, cy, innerFullW, ch);
+                    cy += ch;
+                }
+                _cardFwCur.Height = cy + UiTheme.S(12);
+                p5Y = _cardFwCur.Bottom + gap;
             }
             if (_cardFwUpd != null)
             {
-                _cardFwUpd.Width = w;
-                if (_txtManifestUrl != null) _txtManifestUrl.Width = Math.Max(220, w - 318);
-                if (_btnCheckUpdate != null) _btnCheckUpdate.Left = w - 292;
-                if (_btnOpenOfficial != null) _btnOpenOfficial.Left = w - 150;
-                if (_lblFwCheckResult != null) _lblFwCheckResult.Width = w - 32;
-                if (_cmbReleases != null) _cmbReleases.Width = Math.Max(220, Math.Min(540, w - 340));
-                if (_lblFwSha != null) _lblFwSha.Left = w - _lblFwSha.Width - 16;
-                if (_txtChangelog != null) _txtChangelog.Width = w - 32;
-                // 4 个固件页操作按钮随卡片宽度自适应四等分，防止窄窗口溢出或重叠
-                int fwBtnGap = 10;
-                int fwBtnW = Math.Max(120, (w - 32 - fwBtnGap * 3) / 4);
-                Button[] fwBtns = new[] { _btnDoUpdate, _btnDoRollback, _btnClearPersist, _btnCleanTemp };
-                for (int bi = 0; bi < fwBtns.Length; bi++)
+                _cardFwUpd.Left = 0; _cardFwUpd.Top = p5Y; _cardFwUpd.Width = w;
+                int cy = _cardFwUpd.ContentTop;
+                if (_lblFwUrlTitle != null)
                 {
-                    if (fwBtns[bi] == null) continue;
-                    int left = 16 + bi * (fwBtnW + fwBtnGap);
-                    fwBtns[bi].Left = left;
-                    fwBtns[bi].Width = (bi == fwBtns.Length - 1) ? Math.Max(120, w - 16 - left) : fwBtnW;
+                    int uh = MeasureWrappedHeight(_lblFwUrlTitle.Text, _lblFwUrlTitle.Font, innerFullW, UiTheme.S(20));
+                    _lblFwUrlTitle.SetBounds(pad, cy, innerFullW, uh);
+                    cy += uh + UiTheme.S(4);
                 }
-                int warnTop = 402;
+                int btnH = Math.Max(UiTheme.S(30), MeasureTextSize("检查固件更新", Font).Height + UiTheme.S(10));
+                int wChk = (_btnCheckUpdate != null) ? Math.Max(UiTheme.S(104), MeasureTextSize(_btnCheckUpdate.Text, _btnCheckUpdate.Font).Width + UiTheme.S(20)) : UiTheme.S(112);
+                int wImp = (_btnImportStockFw != null) ? Math.Max(UiTheme.S(162), MeasureTextSize(_btnImportStockFw.Text, _btnImportStockFw.Font).Width + UiTheme.S(22)) : UiTheme.S(176);
+                int wOff = (_btnOpenOfficial != null) ? Math.Max(UiTheme.S(98), MeasureTextSize(_btnOpenOfficial.Text, _btnOpenOfficial.Font).Width + UiTheme.S(20)) : UiTheme.S(108);
+                int txtH = (_txtManifestUrl != null) ? Math.Max(btnH, _txtManifestUrl.Height) : btnH;
+                if (innerFullW >= wChk + wImp + wOff + UiTheme.S(210))
+                {
+                    int tw = innerFullW - wChk - wImp - wOff - UiTheme.S(24);
+                    if (_txtManifestUrl != null) _txtManifestUrl.SetBounds(pad, cy + Math.Max(0, (btnH - _txtManifestUrl.Height) / 2), tw, _txtManifestUrl.Height);
+                    if (_btnCheckUpdate != null) _btnCheckUpdate.SetBounds(pad + tw + UiTheme.S(8), cy, wChk, btnH);
+                    if (_btnImportStockFw != null) _btnImportStockFw.SetBounds(pad + tw + UiTheme.S(8) + wChk + UiTheme.S(8), cy, wImp, btnH);
+                    if (_btnOpenOfficial != null) _btnOpenOfficial.SetBounds(w - pad - wOff, cy, wOff, btnH);
+                    cy += Math.Max(btnH, txtH) + UiTheme.S(8);
+                }
+                else
+                {
+                    if (_txtManifestUrl != null) { _txtManifestUrl.SetBounds(pad, cy, innerFullW, _txtManifestUrl.Height); cy += _txtManifestUrl.Height + UiTheme.S(6); }
+                    if (_btnImportStockFw != null) _btnImportStockFw.SetBounds(pad, cy, Math.Min(innerFullW, wImp), btnH);
+                    if (_btnCheckUpdate != null && pad + wImp + UiTheme.S(8) + wChk <= w - pad)
+                    {
+                        _btnCheckUpdate.SetBounds(pad + wImp + UiTheme.S(8), cy, wChk, btnH);
+                        if (_btnOpenOfficial != null && pad + wImp + wChk + UiTheme.S(16) + wOff <= w - pad)
+                            _btnOpenOfficial.SetBounds(pad + wImp + wChk + UiTheme.S(16), cy, wOff, btnH);
+                        else if (_btnOpenOfficial != null)
+                        {
+                            cy += btnH + UiTheme.S(6);
+                            _btnOpenOfficial.SetBounds(pad, cy, wOff, btnH);
+                        }
+                    }
+                    else
+                    {
+                        cy += btnH + UiTheme.S(6);
+                        if (_btnCheckUpdate != null) _btnCheckUpdate.SetBounds(pad, cy, wChk, btnH);
+                        if (_btnOpenOfficial != null) _btnOpenOfficial.SetBounds(pad + wChk + UiTheme.S(8), cy, wOff, btnH);
+                    }
+                    cy += btnH + UiTheme.S(8);
+                }
+
+                if (_lblFwCheckResult != null)
+                {
+                    int rh = MeasureWrappedHeight(_lblFwCheckResult.Text, _lblFwCheckResult.Font, innerFullW, UiTheme.S(22));
+                    _lblFwCheckResult.SetBounds(pad, cy, innerFullW, rh);
+                    cy += rh + UiTheme.S(8);
+                }
+
+                int relTitleW = (_lblFwRelTitle != null) ? MeasureTextSize(_lblFwRelTitle.Text, _lblFwRelTitle.Font).Width + UiTheme.S(8) : UiTheme.S(104);
+                int shaW = (_lblFwSha != null) ? Math.Max(UiTheme.S(136), MeasureTextSize("✓ SHA-256 校验通过  ", _lblFwSha.Font).Width + UiTheme.S(10)) : UiTheme.S(144);
+                int cmbH = (_cmbReleases != null) ? _cmbReleases.Height : UiTheme.S(28);
+                if (innerFullW >= relTitleW + shaW + UiTheme.S(200))
+                {
+                    if (_lblFwRelTitle != null) _lblFwRelTitle.SetBounds(pad, cy + Math.Max(0, (cmbH - _lblFwRelTitle.Height) / 2), relTitleW, _lblFwRelTitle.Height);
+                    int cw = innerFullW - relTitleW - shaW - UiTheme.S(16);
+                    if (_cmbReleases != null) _cmbReleases.SetBounds(pad + relTitleW + UiTheme.S(6), cy, cw, cmbH);
+                    if (_lblFwSha != null) _lblFwSha.SetBounds(w - pad - shaW, cy + Math.Max(0, (cmbH - UiTheme.S(22)) / 2), shaW, UiTheme.S(22));
+                    cy += cmbH + UiTheme.S(10);
+                }
+                else
+                {
+                    if (_lblFwRelTitle != null) { _lblFwRelTitle.SetBounds(pad, cy, innerFullW, UiTheme.S(20)); cy += UiTheme.S(22); }
+                    if (_cmbReleases != null) { _cmbReleases.SetBounds(pad, cy, innerFullW, cmbH); cy += cmbH + UiTheme.S(4); }
+                    if (_lblFwSha != null) { _lblFwSha.SetBounds(pad, cy, innerFullW, UiTheme.S(20)); cy += UiTheme.S(24); }
+                }
+
+                int logH = UiTheme.S(166);
+                if (_txtChangelog != null) { _txtChangelog.SetBounds(pad, cy, innerFullW, logH); cy += logH + UiTheme.S(12); }
+
+                Button[] fwBtns = new[] { _btnDoUpdate, _btnDoRollback, _btnClearPersist, _btnCleanTemp };
+                int fwBtnH = Math.Max(UiTheme.S(38), MeasureTextSize("撤销更新 · 回滚原厂", Font).Height + UiTheme.S(16));
+                int fwBtnGap = UiTheme.S(10);
+                bool twoByTwo = (innerFullW < UiTheme.S(640));
+                if (!twoByTwo)
+                {
+                    int fwBtnW = (innerFullW - fwBtnGap * 3) / 4;
+                    for (int bi = 0; bi < fwBtns.Length; bi++)
+                    {
+                        if (fwBtns[bi] == null) continue;
+                        int bx = pad + bi * (fwBtnW + fwBtnGap);
+                        int bw = (bi == fwBtns.Length - 1) ? (w - pad - bx) : fwBtnW;
+                        fwBtns[bi].SetBounds(bx, cy, bw, fwBtnH);
+                    }
+                    cy += fwBtnH + UiTheme.S(10);
+                }
+                else
+                {
+                    int fwBtnW = (innerFullW - fwBtnGap) / 2;
+                    for (int bi = 0; bi < fwBtns.Length; bi++)
+                    {
+                        if (fwBtns[bi] == null) continue;
+                        fwBtns[bi].SetBounds(pad + (bi % 2) * (fwBtnW + fwBtnGap), cy + (bi / 2) * (fwBtnH + fwBtnGap), fwBtnW, fwBtnH);
+                    }
+                    cy += fwBtnH * 2 + fwBtnGap + UiTheme.S(10);
+                }
+
                 if (_btnReturnPrevStable != null && _btnReturnPrevStable.Visible)
                 {
-                    _btnReturnPrevStable.Location = new Point(16, 404);
-                    _btnReturnPrevStable.Size = new Size(w - 32, 38);
-                    warnTop = 450;
+                    _btnReturnPrevStable.SetBounds(pad, cy, innerFullW, fwBtnH);
+                    cy += fwBtnH + UiTheme.S(8);
                 }
                 if (_lblFwFlashWarn != null)
                 {
-                    _lblFwFlashWarn.Location = new Point(16, warnTop);
-                    _lblFwFlashWarn.Width = w - 32;
+                    int wh = MeasureWrappedHeight(_lblFwFlashWarn.Text, _lblFwFlashWarn.Font, innerFullW, UiTheme.S(24));
+                    _lblFwFlashWarn.SetBounds(pad, cy, innerFullW, wh);
+                    cy += wh;
                 }
-                _cardFwUpd.Height = warnTop + 32;
+                _cardFwUpd.Height = cy + UiTheme.S(12);
             }
+            } // end Page 5
 
-            // --- Page 6: 独立「设置」页（宽窗双栏 / 窄窗或高缩放自动单列） ---
+            // ================================================================
+            // Page 6: 独立「设置」页（外观 + 右下角托盘/开机自启 + 动画/系统重置，全流式）
+            // ================================================================
+            if (onlyPage < 0 || onlyPage == 6)
+            {
+            int p6Y = 0;
             if (_cardAppTheme != null)
             {
-                _cardAppTheme.Width = w;
-                int swW = Math.Max(96, (w - 32 - 36) / 4);
+                _cardAppTheme.Left = 0; _cardAppTheme.Top = p6Y; _cardAppTheme.Width = w;
+                int cy = _cardAppTheme.ContentTop;
+                int tglW = UiTheme.S(46), tglH = UiTheme.S(24);
+                int btnH = Math.Max(UiTheme.S(28), MeasureTextSize("自定义取色...", Font).Height + UiTheme.S(10));
+                int ccW = (_btnCustomColor != null) ? Math.Max(UiTheme.S(118), MeasureTextSize(_btnCustomColor.Text, _btnCustomColor.Font).Width + UiTheme.S(22)) : UiTheme.S(124);
+                if (_tglAutoAccent != null) _tglAutoAccent.SetBounds(pad, cy + Math.Max(0, (btnH - tglH) / 2), tglW, tglH);
+                if (_lblAutoAccentTitle != null) _lblAutoAccentTitle.Location = new Point(pad + tglW + UiTheme.S(10), cy + Math.Max(0, (btnH - _lblAutoAccentTitle.Height) / 2));
+                if (_btnCustomColor != null) _btnCustomColor.SetBounds(w - pad - ccW, cy, ccW, btnH);
+                cy += btnH + UiTheme.S(10);
+
+                int swCols = (innerFullW < UiTheme.S(480)) ? 2 : 4;
+                int swGap = UiTheme.S(10);
+                int swW = (innerFullW - swGap * (swCols - 1)) / swCols;
+                int swH = UiTheme.S(40);
                 for (int i = 0; i < 8; i++)
-                {
-                    if (_themeSwatches[i] == null) continue;
-                    int col = i % 4, row = i / 4;
-                    _themeSwatches[i].Location = new Point(16 + col * (swW + 12), 84 + row * 48);
-                    _themeSwatches[i].Width = swW;
-                }
+                    if (_themeSwatches[i] != null)
+                        _themeSwatches[i].SetBounds(pad + (i % swCols) * (swW + swGap), cy + (i / swCols) * (swH + UiTheme.S(8)), swW, swH);
+                int swRows = (8 + swCols - 1) / swCols;
+                _cardAppTheme.Height = cy + swRows * swH + (swRows - 1) * UiTheme.S(8) + UiTheme.S(12);
+                p6Y = _cardAppTheme.Bottom + gap;
             }
-            bool setSingleCol = (w < (int)(860 * Math.Min(1.3f, scale)));
+
+            bool setSingleCol = (w < UiTheme.S(780));
             int setHalfW = setSingleCol ? w : (w - gap) / 2;
-            int setMidY = (_cardAppTheme != null) ? (_cardAppTheme.Bottom + 14) : 186;
+            int bgH = 0, alH = 0;
+
             if (_cardAppBg != null)
             {
-                _cardAppBg.Left = 0;
-                _cardAppBg.Top = setMidY;
-                _cardAppBg.Width = setHalfW;
-                if (_lblAppBgPath != null) _lblAppBgPath.Width = Math.Max(120, setHalfW - 32);
-                int fBtnW = Math.Max(78, (setHalfW - 32 - 12) / 3);
-                for (int i = 0; i < 3; i++)
+                _cardAppBg.Left = 0; _cardAppBg.Top = p6Y; _cardAppBg.Width = setHalfW;
+                int innerW = Math.Max(UiTheme.S(180), setHalfW - pad * 2);
+                int cy = _cardAppBg.ContentTop;
+                int btnH = Math.Max(UiTheme.S(30), MeasureTextSize("选择壁纸图片", Font).Height + UiTheme.S(10));
+                int w1 = (_btnPickBg != null) ? Math.Max(UiTheme.S(104), MeasureTextSize(_btnPickBg.Text, _btnPickBg.Font).Width + UiTheme.S(18)) : UiTheme.S(124);
+                int w2 = (_btnClearBg != null) ? Math.Max(UiTheme.S(68), MeasureTextSize(_btnClearBg.Text, _btnClearBg.Font).Width + UiTheme.S(18)) : UiTheme.S(86);
+                int w3 = (_btnResetBgTransform != null) ? Math.Max(UiTheme.S(96), MeasureTextSize(_btnResetBgTransform.Text, _btnResetBgTransform.Font).Width + UiTheme.S(18)) : UiTheme.S(116);
+                int bx = pad;
+                if (_btnPickBg != null) { _btnPickBg.SetBounds(bx, cy, w1, btnH); bx = _btnPickBg.Right + UiTheme.S(8); }
+                if (_btnClearBg != null) { _btnClearBg.SetBounds(bx, cy, w2, btnH); bx = _btnClearBg.Right + UiTheme.S(8); }
+                if (_btnResetBgTransform != null)
                 {
-                    if (_fitModeBtns[i] == null) continue;
-                    _fitModeBtns[i].Left = 16 + i * (fBtnW + 6);
-                    _fitModeBtns[i].Width = fBtnW;
+                    if (bx + w3 > setHalfW - pad) { cy += btnH + UiTheme.S(6); bx = pad; }
+                    _btnResetBgTransform.SetBounds(bx, cy, w3, btnH);
                 }
-                if (_sldAppZoom != null) _sldAppZoom.Width = setHalfW - 32;
-                if (_lblAppZoomVal != null) _lblAppZoomVal.Left = setHalfW - 110;
-                int subHalf = Math.Max(90, (setHalfW - 32 - 14) / 2);
-                if (_sldAppOffX != null) _sldAppOffX.Width = subHalf;
-                if (_lblAppOffXVal != null) _lblAppOffXVal.Left = 16 + subHalf - 64;
-                int rxOff = 16 + subHalf + 14;
-                if (_lblAppOffYTitle != null) _lblAppOffYTitle.Left = rxOff;
-                if (_sldAppOffY != null) { _sldAppOffY.Left = rxOff; _sldAppOffY.Width = subHalf; }
-                if (_lblAppOffYVal != null) _lblAppOffYVal.Left = rxOff + subHalf - 64;
+                cy += btnH + UiTheme.S(8);
+                if (_lblAppBgPath != null)
+                {
+                    int ph = Math.Max(UiTheme.S(18), MeasureTextSize("Bg", _lblAppBgPath.Font).Height + UiTheme.S(2));
+                    _lblAppBgPath.SetBounds(pad, cy, innerW, ph);
+                    cy += ph + UiTheme.S(8);
+                }
+                if (_lblAppFitTitle != null)
+                {
+                    _lblAppFitTitle.Location = new Point(pad, cy);
+                    cy += Math.Max(UiTheme.S(18), _lblAppFitTitle.Height) + UiTheme.S(4);
+                }
+                int fGap = UiTheme.S(6);
+                int fBtnW = Math.Max(UiTheme.S(64), (innerW - fGap * 2) / 3);
+                for (int i = 0; i < 3; i++)
+                    if (_fitModeBtns[i] != null) _fitModeBtns[i].SetBounds(pad + i * (fBtnW + fGap), cy, fBtnW, btnH);
+                cy += btnH + UiTheme.S(12);
+
+                int sldH = SmoothSlider.RecommendedHeight(true);
+                int lblH = Math.Max(UiTheme.S(18), MeasureTextSize("图像缩放比例", Font).Height + UiTheme.S(2));
+                if (_lblAppZoomTitle != null) _lblAppZoomTitle.Location = new Point(pad, cy);
+                if (_lblAppZoomVal != null) _lblAppZoomVal.SetBounds(setHalfW - pad - UiTheme.S(90), cy, UiTheme.S(90), lblH);
+                cy += lblH + UiTheme.S(2);
+                if (_sldAppZoom != null) { _sldAppZoom.SetBounds(pad, cy, innerW, sldH); cy += sldH + UiTheme.S(10); }
+
+                int subHalf = Math.Max(UiTheme.S(80), (innerW - UiTheme.S(14)) / 2);
+                int rxOff = pad + subHalf + UiTheme.S(14);
+                if (_lblAppOffXTitle != null) _lblAppOffXTitle.Location = new Point(pad, cy);
+                if (_lblAppOffXVal != null) _lblAppOffXVal.SetBounds(pad + subHalf - UiTheme.S(64), cy, UiTheme.S(64), lblH);
+                if (_lblAppOffYTitle != null) _lblAppOffYTitle.Location = new Point(rxOff, cy);
+                if (_lblAppOffYVal != null) _lblAppOffYVal.SetBounds(rxOff + subHalf - UiTheme.S(64), cy, UiTheme.S(64), lblH);
+                cy += lblH + UiTheme.S(2);
+                if (_sldAppOffX != null) _sldAppOffX.SetBounds(pad, cy, subHalf, sldH);
+                if (_sldAppOffY != null) _sldAppOffY.SetBounds(rxOff, cy, subHalf, sldH);
+                cy += sldH;
+                bgH = cy + UiTheme.S(12);
+                _cardAppBg.Height = bgH;
             }
+
             if (_cardAppAlpha != null)
             {
                 int ax = setSingleCol ? 0 : (setHalfW + gap);
-                int ay = setSingleCol && _cardAppBg != null ? (_cardAppBg.Bottom + 14) : setMidY;
+                int ay = setSingleCol && _cardAppBg != null ? (_cardAppBg.Bottom + gap) : p6Y;
                 int aw = setSingleCol ? w : (w - ax);
-                _cardAppAlpha.Left = ax;
-                _cardAppAlpha.Top = ay;
-                _cardAppAlpha.Width = aw;
-                if (_sldAppDim != null) _sldAppDim.Width = aw - 32;
-                if (_sldAppCard != null) _sldAppCard.Width = aw - 32;
-                if (_sldAppBorderAlpha != null) _sldAppBorderAlpha.Width = aw - 32;
-                if (_sldAppCtlAlpha != null) _sldAppCtlAlpha.Width = aw - 32;
-                if (_sldAppBorder != null) _sldAppBorder.Width = aw - 32;
-                if (_lblAppDimVal != null) _lblAppDimVal.Left = aw - 96;
-                if (_lblAppCardVal != null) _lblAppCardVal.Left = aw - 96;
-                if (_lblAppBorderAlphaVal != null) _lblAppBorderAlphaVal.Left = aw - 96;
-                if (_lblAppCtlAlphaVal != null) _lblAppCtlAlphaVal.Left = aw - 96;
-                if (_lblAppBorderVal != null) _lblAppBorderVal.Left = aw - 96;
+                _cardAppAlpha.Left = ax; _cardAppAlpha.Top = ay; _cardAppAlpha.Width = aw;
+                int innerW = Math.Max(UiTheme.S(180), aw - pad * 2);
+                int cy = _cardAppAlpha.ContentTop;
+                int sldH = Math.Max(UiTheme.S(22), SmoothSlider.RecommendedHeight(true) - UiTheme.S(4));
+                int lblH = Math.Max(UiTheme.S(18), MeasureTextSize("透明度", Font).Height + UiTheme.S(2));
+                Action<Label, Label, SmoothSlider> placeAlpha = (lt, lv, sl) => {
+                    if (lt != null) lt.Location = new Point(pad, cy);
+                    if (lv != null) lv.SetBounds(aw - pad - UiTheme.S(80), cy, UiTheme.S(80), lblH);
+                    cy += lblH + UiTheme.S(2);
+                    if (sl != null) { sl.SetBounds(pad, cy, innerW, sldH); cy += sldH + UiTheme.S(6); }
+                };
+                placeAlpha(_lblAppDimTitle, _lblAppDimVal, _sldAppDim);
+                placeAlpha(_lblAppCardTitle, _lblAppCardVal, _sldAppCard);
+                placeAlpha(_lblAppBorderAlphaTitle, _lblAppBorderAlphaVal, _sldAppBorderAlpha);
+                placeAlpha(_lblAppCtlAlphaTitle, _lblAppCtlAlphaVal, _sldAppCtlAlpha);
+                placeAlpha(_lblAppBorderTitle, _lblAppBorderVal, _sldAppBorder);
+                alH = cy + UiTheme.S(8);
+                _cardAppAlpha.Height = alH;
             }
+
+            if (!setSingleCol && _cardAppBg != null && _cardAppAlpha != null)
+            {
+                int unifiedH = Math.Max(bgH, alH);
+                _cardAppBg.Height = unifiedH;
+                _cardAppAlpha.Height = unifiedH;
+            }
+
+            int trayTop = Math.Max(_cardAppBg != null ? _cardAppBg.Bottom : p6Y, _cardAppAlpha != null ? _cardAppAlpha.Bottom : p6Y) + gap;
+            if (_cardAppTray != null)
+            {
+                _cardAppTray.Left = 0; _cardAppTray.Top = trayTop; _cardAppTray.Width = w;
+                int cy = _cardAppTray.ContentTop;
+                int tglW = UiTheme.S(46), tglH = UiTheme.S(24);
+                int btnH = Math.Max(UiTheme.S(28), MeasureTextSize("立即收进托盘", Font).Height + UiTheme.S(10));
+                int trayNowW = (_btnTrayNow != null) ? Math.Max(UiTheme.S(112), MeasureTextSize(_btnTrayNow.Text, _btnTrayNow.Font).Width + UiTheme.S(22)) : UiTheme.S(120);
+
+                // 第 1 行：最小化/关闭收进托盘 + 立即收进托盘按钮
+                if (_tglMinToTray != null) _tglMinToTray.SetBounds(pad, cy + Math.Max(0, (btnH - tglH) / 2), tglW, tglH);
+                int row1TxtW = Math.Max(UiTheme.S(160), w - pad * 2 - tglW - UiTheme.S(10) - trayNowW - UiTheme.S(10));
+                int row1H = (_lblMinToTrayTitle != null) ? MeasureWrappedHeight(_lblMinToTrayTitle.Text, _lblMinToTrayTitle.Font, row1TxtW, btnH) : btnH;
+                if (_lblMinToTrayTitle != null) _lblMinToTrayTitle.SetBounds(pad + tglW + UiTheme.S(10), cy, row1TxtW, row1H);
+                if (_btnTrayNow != null) _btnTrayNow.SetBounds(w - pad - trayNowW, cy + Math.Max(0, (row1H - btnH) / 2), trayNowW, btnH);
+                cy += Math.Max(btnH, row1H) + UiTheme.S(10);
+
+                // 第 2 行：Windows 开机自启
+                if (_tglStartWithWin != null) _tglStartWithWin.SetBounds(pad, cy + Math.Max(0, (tglH - tglH) / 2), tglW, tglH);
+                int fullRowTxtW = Math.Max(UiTheme.S(180), w - pad * 2 - tglW - UiTheme.S(10));
+                int row2H = (_lblStartWithWinTitle != null) ? MeasureWrappedHeight(_lblStartWithWinTitle.Text, _lblStartWithWinTitle.Font, fullRowTxtW, tglH) : tglH;
+                if (_lblStartWithWinTitle != null) _lblStartWithWinTitle.SetBounds(pad + tglW + UiTheme.S(10), cy, fullRowTxtW, row2H);
+                cy += Math.Max(tglH, row2H) + UiTheme.S(10);
+
+                // 第 3 行：开机自启静默收进托盘
+                if (_tglStartInTray != null) _tglStartInTray.SetBounds(pad, cy, tglW, tglH);
+                int row3H = (_lblStartInTrayTitle != null) ? MeasureWrappedHeight(_lblStartInTrayTitle.Text, _lblStartInTrayTitle.Font, fullRowTxtW, tglH) : tglH;
+                if (_lblStartInTrayTitle != null) _lblStartInTrayTitle.SetBounds(pad + tglW + UiTheme.S(10), cy, fullRowTxtW, row3H);
+                cy += Math.Max(tglH, row3H) + UiTheme.S(8);
+
+                if (_lblTrayHint != null)
+                {
+                    int hh = MeasureWrappedHeight(_lblTrayHint.Text, _lblTrayHint.Font, innerFullW, UiTheme.S(18));
+                    _lblTrayHint.SetBounds(pad, cy, innerFullW, hh);
+                    cy += hh;
+                }
+                _cardAppTray.Height = cy + UiTheme.S(12);
+                trayTop = _cardAppTray.Bottom + gap;
+            }
+
             if (_cardAppSys != null)
             {
-                int sysTop = Math.Max(_cardAppBg != null ? _cardAppBg.Bottom : 0, _cardAppAlpha != null ? _cardAppAlpha.Bottom : 0) + 14;
-                _cardAppSys.Left = 0;
-                _cardAppSys.Top = sysTop;
-                _cardAppSys.Width = w;
-                if (_tglWinEppSys != null) _tglWinEppSys.Left = w - 62;
-                if (_btnForceOffEppSys != null) _btnForceOffEppSys.Left = w - 200;
-                if (_lblWinEppSys != null) _lblWinEppSys.Width = Math.Max(220, w - 230);
+                _cardAppSys.Left = 0; _cardAppSys.Top = trayTop; _cardAppSys.Width = w;
+                int cy = _cardAppSys.ContentTop;
+                int tglW = UiTheme.S(46), tglH = UiTheme.S(24);
+                int btnH = Math.Max(UiTheme.S(28), MeasureTextSize("一键强行关闭加速", Font).Height + UiTheme.S(10));
+                int forceW = (_btnForceOffEppSys != null) ? Math.Max(UiTheme.S(116), MeasureTextSize(_btnForceOffEppSys.Text, _btnForceOffEppSys.Font).Width + UiTheme.S(22)) : UiTheme.S(128);
+                if (_tglWinEppSys != null) _tglWinEppSys.SetBounds(w - pad - tglW, cy + Math.Max(0, (btnH - tglH) / 2), tglW, tglH);
+                if (_btnForceOffEppSys != null) _btnForceOffEppSys.SetBounds(w - pad - tglW - UiTheme.S(10) - forceW, cy, forceW, btnH);
+                int txtW = Math.Max(UiTheme.S(160), (_btnForceOffEppSys != null && _btnForceOffEppSys.Visible ? _btnForceOffEppSys.Left : (w - pad - tglW)) - pad - UiTheme.S(10));
+                int txtH = (_lblWinEppSys != null) ? MeasureWrappedHeight(_lblWinEppSys.Text, _lblWinEppSys.Font, txtW, btnH) : btnH;
+                if (_lblWinEppSys != null) _lblWinEppSys.SetBounds(pad, cy, txtW, txtH);
+                cy += Math.Max(btnH, txtH) + UiTheme.S(10);
+
+                // 界面丝滑动画开关行
+                if (_tglUiAnim != null) _tglUiAnim.SetBounds(pad, cy + Math.Max(0, (btnH - tglH) / 2), tglW, tglH);
+                int animTxtW = Math.Max(UiTheme.S(180), w - pad * 2 - tglW - UiTheme.S(10));
+                int animTxtH = (_lblUiAnimTitle != null) ? MeasureWrappedHeight(_lblUiAnimTitle.Text, _lblUiAnimTitle.Font, animTxtW, btnH) : btnH;
+                if (_lblUiAnimTitle != null) _lblUiAnimTitle.SetBounds(pad + tglW + UiTheme.S(10), cy, animTxtW, animTxtH);
+                cy += Math.Max(btnH, animTxtH) + UiTheme.S(10);
+
+                // 新机原厂硬件验证记录行
+                int rvW = (_btnResetVerifiedDevs != null) ? Math.Max(UiTheme.S(142), MeasureTextSize(_btnResetVerifiedDevs.Text, _btnResetVerifiedDevs.Font).Width + UiTheme.S(22)) : UiTheme.S(156);
+                if (innerFullW >= rvW + UiTheme.S(240))
+                {
+                    int vw = innerFullW - rvW - UiTheme.S(10);
+                    int vh = (_lblVerifiedDevInfo != null) ? MeasureWrappedHeight(_lblVerifiedDevInfo.Text, _lblVerifiedDevInfo.Font, vw, btnH) : btnH;
+                    if (_lblVerifiedDevInfo != null) _lblVerifiedDevInfo.SetBounds(pad, cy, vw, vh);
+                    if (_btnResetVerifiedDevs != null) _btnResetVerifiedDevs.SetBounds(w - pad - rvW, cy + Math.Max(0, (vh - btnH) / 2), rvW, btnH);
+                    cy += Math.Max(btnH, vh) + UiTheme.S(10);
+                }
+                else
+                {
+                    if (_lblVerifiedDevInfo != null)
+                    {
+                        int vh = MeasureWrappedHeight(_lblVerifiedDevInfo.Text, _lblVerifiedDevInfo.Font, innerFullW, UiTheme.S(22));
+                        _lblVerifiedDevInfo.SetBounds(pad, cy, innerFullW, vh);
+                        cy += vh + UiTheme.S(6);
+                    }
+                    if (_btnResetVerifiedDevs != null) { _btnResetVerifiedDevs.SetBounds(pad, cy, rvW, btnH); cy += btnH + UiTheme.S(10); }
+                }
+
+                int rw1 = (_btnResetWin != null) ? Math.Max(UiTheme.S(172), MeasureTextSize(_btnResetWin.Text, _btnResetWin.Font).Width + UiTheme.S(24)) : UiTheme.S(196);
+                int rw2 = (_btnResetVisual != null) ? Math.Max(UiTheme.S(180), MeasureTextSize(_btnResetVisual.Text, _btnResetVisual.Font).Width + UiTheme.S(24)) : UiTheme.S(204);
+                if (_btnResetWin != null) _btnResetWin.SetBounds(pad, cy, rw1, btnH);
+                if (_btnResetVisual != null)
+                {
+                    if (pad + rw1 + UiTheme.S(10) + rw2 <= w - pad)
+                        _btnResetVisual.SetBounds(pad + rw1 + UiTheme.S(10), cy, rw2, btnH);
+                    else
+                    {
+                        cy += btnH + UiTheme.S(8);
+                        _btnResetVisual.SetBounds(pad, cy, rw2, btnH);
+                    }
+                }
+                cy += btnH;
+                _cardAppSys.Height = cy + UiTheme.S(12);
             }
+            } // end Page 6
         }
 
         void ApplyExpertModeVisibility()
         {
-            bool exp = _expertMode;
             if (_pnlExpertFpsBlock != null) _pnlExpertFpsBlock.Visible = false;
-            if (_cardFrameSync != null)
-            {
-                // 五档回报率 + 全档帧同步开关在标准/极客模式统一常驻显示
-                _cardFrameSync.Visible = true;
-                if (_cardFreqHub != null) _cardFrameSync.Top = _cardFreqHub.Bottom + 14;
-            }
-            if (_cardPresetHub != null)
-            {
-                int anchorBottom = (_cardFrameSync != null) ? _cardFrameSync.Bottom : (_cardFreqHub != null ? _cardFreqHub.Bottom : 120);
-                _cardPresetHub.Top = anchorBottom + 14;
-            }
-            if (_btnToggleDev != null)
-            {
-                _btnToggleDev.Visible = exp;
-                if (!exp)
-                {
-                    _showDevRegs = false;
-                    if (_cardTel != null) _cardTel.Visible = false;
-                    if (_cardDbg != null) _cardDbg.Visible = false;
-                }
-            }
+            if (_cardFrameSync != null) _cardFrameSync.Visible = true;
+            if (_btnToggleDev != null) _btnToggleDev.Visible = true;
             DoResponsiveRelayout();
         }
 
@@ -675,23 +1131,11 @@ namespace ViperConfig4
                 Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold)
             };
             _cardFreqHub.Controls.Add(_lblUsbRateTitle);
-            for (int i = 0; i < 4; i++)
-            {
-                int hz = _rateVals[i];
-                var b = new Button
-                {
-                    Text = hz + " Hz",
-                    Location = new Point(100 + i * 90, 48),
-                    Size = new Size(84, 34),
-                    FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Segoe UI", 9.0f, FontStyle.Bold),
-                    Cursor = Cursors.Hand,
-                    TabStop = true
-                };
-                b.Click += (s, e) => OnUsbRatePicked(hz);
-                _rateBtns[i] = b;
-                _cardFreqHub.Controls.Add(b);
-            }
+            _ratePillBar = new FluidPillBar { Location = new Point(100, 48), Size = new Size(354, 36) };
+            _ratePillBar.AttachToolTip(_tips);
+            _ratePillBar.SetItems(new[] { "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz" });
+            _ratePillBar.ItemClicked += (idx) => { if (idx >= 0 && idx < 4) OnUsbRatePicked(_rateVals[idx]); };
+            _cardFreqHub.Controls.Add(_ratePillBar);
 
             // 第 2 行：传感器刷新率（FPS）— 直接选具体数值：1K / 2K / 4K / 8K / 16K（同档写 fpsOverride=0）
             _lblSensorFpsTitle = new Label
@@ -703,24 +1147,11 @@ namespace ViperConfig4
                 Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold)
             };
             _cardFreqHub.Controls.Add(_lblSensorFpsTitle);
-            string[] scanTxt = { "1K", "2K", "4K", "8K", "16K" };
-            for (int i = 0; i < _scanBtns.Length; i++)
-            {
-                int scanHz = _scanVals[i];
-                var b = new Button
-                {
-                    Text = scanTxt[i],
-                    Location = new Point(100 + i * 70, 90),
-                    Size = new Size(64, 34),
-                    FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Segoe UI", 8.9f, FontStyle.Bold),
-                    Cursor = Cursors.Hand,
-                    TabStop = true
-                };
-                b.Click += (s, e) => OnScanHzPicked(scanHz);
-                _scanBtns[i] = b;
-                _cardFreqHub.Controls.Add(b);
-            }
+            _scanPillBar = new FluidPillBar { Location = new Point(100, 90), Size = new Size(354, 36) };
+            _scanPillBar.AttachToolTip(_tips);
+            _scanPillBar.SetItems(new[] { "1K", "2K", "4K", "8K", "16K" });
+            _scanPillBar.ItemClicked += (idx) => { if (idx >= 0 && idx < _scanVals.Length) OnScanHzPicked(_scanVals[idx]); };
+            _cardFreqHub.Controls.Add(_scanPillBar);
 
             _lblFpsHint = new Label
             {
@@ -1017,6 +1448,7 @@ namespace ViperConfig4
                 if (_cardTel != null) _cardTel.Visible = _showDevRegs;
                 if (_cardDbg != null) _cardDbg.Visible = _showDevRegs;
                 _btnToggleDev.Text = _showDevRegs ? L("收起寄存器 ▴", "Hide Regs ▴") : L("高级 / 寄存器 ▾", "Dev Regs ▾");
+                DoResponsiveRelayout();
             };
 
             _btnRestoreSensor = MakeMiniBtn(L("一键恢复 V4P 原厂基线", "Restore V4P Baseline"), new Point(CARD_W - 206, 44), 190);
@@ -1027,8 +1459,9 @@ namespace ViperConfig4
             _btnRestoreSensor.Click += (s, e) => RestoreSensorBaseline();
 
             // 静止死区滑轨 (0 - 63) — 完整保留全部预设刻度锚点
-            cAdv.Controls.Add(new Label { Text = L("静止死区", "Rest Deadzone"), Location = new Point(16, 80), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold) });
-            cAdv.Controls.Add(new Label { Text = L("越小越灵敏（微动即响应）；越大越能过滤手抖与鼠标垫底噪", "Lower = instant micro-aim; higher = filters jitter & pad noise"), Location = new Point(96, 82), AutoSize = true, ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.1f) });
+            _lblDzTitle = new Label { Text = L("静止死区", "Rest Deadzone"), Location = new Point(16, 80), ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold) };
+            _lblDzDesc = new Label { Text = L("越小越灵敏（微动即响应）；越大越能过滤手抖与鼠标垫底噪", "Lower = instant micro-aim; higher = filters jitter & pad noise"), Location = new Point(96, 82), ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.1f) };
+            cAdv.Controls.AddRange(new Control[] { _lblDzTitle, _lblDzDesc });
             _lblDzVal = new Label { Text = "", Location = new Point(CARD_W - 270, 80), Size = new Size(254, 20), ForeColor = UiTheme.Accent, Font = new Font("Microsoft YaHei UI", 8.9f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight };
             _sldDeadzone = new SmoothSlider
             {
@@ -1067,8 +1500,9 @@ namespace ViperConfig4
             _sldDeadzone.ValueChanged += (s, e) => { _lblDzVal.Text = DescribeDeadzone(_sldDeadzone.Value, _zh); syncComboHighlightFromSliders(); if (!_loadingUi) MarkDirty(true); };
 
             // 落地平滑滑轨 (0 - 32) — 完整保留全部预设刻度锚点
-            cAdv.Controls.Add(new Label { Text = L("落地平滑", "Landing Smooth"), Location = new Point(16, 158), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold) });
-            cAdv.Controls.Add(new Label { Text = L("控制抬鼠放回桌面时的阻尼过滤；越小越干脆，越大越柔和稳重", "Controls damping when landing the mouse; lower = crisper"), Location = new Point(96, 160), AutoSize = true, ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.1f) });
+            _lblLandTitle = new Label { Text = L("落地平滑", "Landing Smooth"), Location = new Point(16, 158), ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold) };
+            _lblLandDesc = new Label { Text = L("控制抬鼠放回桌面时的阻尼过滤；越小越干脆，越大越柔和稳重", "Controls damping when landing the mouse; lower = crisper"), Location = new Point(96, 160), ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.1f) };
+            cAdv.Controls.AddRange(new Control[] { _lblLandTitle, _lblLandDesc });
             _lblLandVal = new Label { Text = "", Location = new Point(CARD_W - 270, 158), Size = new Size(254, 20), ForeColor = UiTheme.Cyan, Font = new Font("Microsoft YaHei UI", 8.9f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight };
             _sldLanding = new SmoothSlider
             {
@@ -1199,8 +1633,8 @@ namespace ViperConfig4
                 CardSubtitle = L("启动时默认零 SPI 干扰，需看实时底层值请点右侧按钮", "Zero-SPI on startup; click button to probe live regs")
             };
             _lblSensorRegs = new Label { Location = new Point(16, 44), Size = new Size(CARD_W - 160, 22), Font = new Font("Consolas", 8.5f), ForeColor = UiTheme.Muted, Text = "" };
-            var btnReadLiveTel = MakeMiniBtn(L("读取实时 SPI", "Probe Live SPI"), new Point(CARD_W - 134, 40), 118);
-            btnReadLiveTel.Click += (s, e) => {
+            _btnReadLiveTel = MakeMiniBtn(L("读取实时 SPI", "Probe Live SPI"), new Point(CARD_W - 134, 40), 118);
+            _btnReadLiveTel.Click += (s, e) => {
                 if (_previewMode || !_snap.Connected || !_snap.HookActive) return;
                 int liveHz = _transport.ReadLivePollingRateHz();
                 if (liveHz > 0) _snap.PollingRateHz = liveHz;
@@ -1212,7 +1646,7 @@ namespace ViperConfig4
                 else SetStatus(L("⚠ 读取实时 SPI 寄存器失败", "⚠ Failed to probe live SPI registers"), UiTheme.Err);
             };
             _cardTel.Controls.Add(_lblSensorRegs);
-            _cardTel.Controls.Add(btnReadLiveTel);
+            _cardTel.Controls.Add(_btnReadLiveTel);
             p.Controls.Add(_cardTel);
 
             _cardDbg = new CardPanel
@@ -1223,12 +1657,13 @@ namespace ViperConfig4
                 CardTitle = L("寄存器调试器 (SPI Bank/Reg · 仅开发者)", "SPI Register Debugger (Developers Only)"),
                 CardSubtitle = L("普通玩家无需操作 · 默认只读保护，避免误写未知寄存器", "Not needed for daily use · Read-only by default")
             };
-            _cardDbg.Controls.Add(new Label { Text = "Bank:", Location = new Point(16, 49), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblDbgBank = new Label { Text = "Bank:", Location = new Point(16, 49), AutoSize = true, ForeColor = UiTheme.Muted };
             _numDbgBank = MakeNum(0, 31, 0, 1, new Point(62, 46), 60);
-            _cardDbg.Controls.Add(new Label { Text = "Reg(Hex):", Location = new Point(136, 49), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblDbgReg = new Label { Text = "Reg(Hex):", Location = new Point(136, 49), AutoSize = true, ForeColor = UiTheme.Muted };
             _numDbgReg = MakeNum(0, 0x7E, 0, 1, new Point(208, 46), 68); _numDbgReg.Hexadecimal = true;
-            _cardDbg.Controls.Add(new Label { Text = "Val(Hex):", Location = new Point(290, 49), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblDbgVal = new Label { Text = "Val(Hex):", Location = new Point(290, 49), AutoSize = true, ForeColor = UiTheme.Muted };
             _numDbgVal = MakeNum(0, 0xFF, 0, 1, new Point(358, 46), 68); _numDbgVal.Hexadecimal = true;
+            _cardDbg.Controls.AddRange(new Control[] { _lblDbgBank, _lblDbgReg, _lblDbgVal });
             _btnDbgRead  = MakeMiniBtn(L("读取", "Read"), new Point(442, 44), 68);
             _chkDbgUnlockWrite = new CheckBox { Text = L("解锁写入", "Unlock"), Location = new Point(524, 48), AutoSize = true, ForeColor = UiTheme.Warn };
             _btnDbgWrite = MakeMiniBtn(L("写入", "Write"), new Point(614, 44), 68); _btnDbgWrite.Enabled = false;
@@ -1314,11 +1749,12 @@ namespace ViperConfig4
             };
             _cardDyn = cDyn;
             _chkDynEn = new CheckBox { Text = L("启用动态灵敏度", "Enable Dynamic Sens"), Location = new Point(16, 54), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold) };
-            cDyn.Controls.Add(new Label { Text = L("曲线模式:", "Curve Mode:"), Location = new Point(206, 56), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblDynModeTitle = new Label { Text = L("曲线模式:", "Curve Mode:"), Location = new Point(206, 56), AutoSize = true, ForeColor = UiTheme.Muted };
             _cmbDynMode = new DarkComboBox { Location = new Point(292, 52), Width = 176 };
             _cmbDynMode.Items.AddRange(new object[] { L("0 · 经典 (Classic)", "0 · Classic"), L("1 · 自然 (Natural)", "1 · Natural"), L("2 · 跳跃 (Jump)", "2 · Jump"), L("3 · 自定义 (Custom)", "3 · Custom") });
             _cmbDynMode.SelectedIndex = 3;
-            cDyn.Controls.Add(new Label { Text = L("起效阈值 (0-250):", "Threshold (0-250):"), Location = new Point(488, 56), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblDynThreshTitle = new Label { Text = L("起效阈值 (0-250):", "Threshold (0-250):"), Location = new Point(488, 56), AutoSize = true, ForeColor = UiTheme.Muted };
+            cDyn.Controls.AddRange(new Control[] { _lblDynModeTitle, _lblDynThreshTitle });
             _numDynThresh = MakeNum(0, 250, 0, 1, new Point(616, 52), 86);
             _btnCurveFlat = MakeMiniBtn(L("重置 1.00x", "Reset 1.00x"), new Point(CARD_W - 134, 50), 118);
             _btnCurveFlat.Click += (s, e) => { for (int i = 0; i < 5; i++) _curveCanvas.Nodes[i] = 1.0f; _curveCanvas.Invalidate(); };
@@ -1415,9 +1851,36 @@ namespace ViperConfig4
         {
             p.AutoScroll = true;
 
-            var cCur = new CardPanel
+            // 置顶免责条与原厂正品硬件白名单体检卡片
+            _cardFwNotice = new CardPanel
             {
                 Location = new Point(0, 0),
+                Size = new Size(CARD_W, 108),
+                CardTitle = L("原厂正品硬件白名单校验 & 刷机须知", "Genuine Hardware Whitelist & Flashing Notice"),
+                CardSubtitle = L("7 项硬件级只读校验 · 刷机/回滚前自动拦截非原厂硬件", "7-point hardware check · Auto-blocks non-stock PCBs before flashing"),
+                SubtitleColor = UiTheme.Warn
+            };
+            _lblFwDisclaimer = new Label
+            {
+                Location = new Point(16, 46),
+                Size = new Size(CARD_W - 236, 48),
+                ForeColor = UiTheme.Warn,
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                Text = _zh ? ViperTransport.FLASH_DISCLAIMER_ZH : ViperTransport.FLASH_DISCLAIMER_EN
+            };
+            _btnVerifyHardware = MakeMiniBtn(L("🔍 原厂硬件白名单校验", "🔍 Hardware Whitelist Check"), new Point(CARD_W - 208, 50), 192);
+            _btnVerifyHardware.Height = 36;
+            _btnVerifyHardware.BackColor = UiTheme.AccentSoft;
+            _btnVerifyHardware.ForeColor = UiTheme.Accent;
+            _btnVerifyHardware.FlatAppearance.BorderColor = UiTheme.Accent;
+            _btnVerifyHardware.Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+            _btnVerifyHardware.Click += (s, e) => RunHardwareWhitelistCheck();
+            _cardFwNotice.Controls.AddRange(new Control[] { _lblFwDisclaimer, _btnVerifyHardware });
+            p.Controls.Add(_cardFwNotice);
+
+            var cCur = new CardPanel
+            {
+                Location = new Point(0, 122),
                 Size = new Size(CARD_W, 126),
                 CardTitle = L("当前设备实时固件版本", "Live Device Firmware Version"),
                 CardSubtitle = L("每次连接与刷新自动读取硬件真实版本 · 刷入 v1.10.00+ 固件即可支持 16K 异步（兼容旧版 v1.09.00）", "Auto-queried on connect · FW v1.10.00+ unlocks 16K Async (compatible with v1.09.00)")
@@ -1431,28 +1894,35 @@ namespace ViperConfig4
 
             var cUpd = new CardPanel
             {
-                Location = new Point(0, 140),
+                Location = new Point(0, 262),
                 Size = new Size(CARD_W, 434),
-                CardTitle = L("检查固件更新与版本管理", "Firmware Update & Rollback"),
-                CardSubtitle = L("推送完整更新内容，由你自主决定更新或撤销回滚", "Review changelog & verify SHA-256 before flashing or rolling back")
+                CardTitle = L("一键固件更新与回滚原厂", "One-Click Firmware Update & Stock Rollback"),
+                CardSubtitle = L("将雷蛇官网原厂更新器直接拖入窗口即可一键完成升级，随时可无损回滚原厂", "Drag official stock updater here to upgrade, or rollback to stock anytime")
             };
             _cardFwUpd = cUpd;
-            cUpd.Controls.Add(new Label { Text = L("更新源 (留空读本地仓库，或填 HTTPS 清单 URL):", "Update Source (leave empty for local patched\\ folder, or enter HTTPS manifest URL):"), Location = new Point(16, 48), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblFwUrlTitle = new Label { Text = L("将雷蛇官网原厂更新器 (v1.04.01_r1.exe) 直接拖入本窗口，或点击右侧按钮选择文件开始更新：", "Drag official Razer updater (v1.04.01_r1.exe) onto this window, or click the button to start:"), Location = new Point(16, 48), ForeColor = UiTheme.Cyan, Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold) };
+            cUpd.Controls.Add(_lblFwUrlTitle);
             _txtManifestUrl = new TextBox
             {
                 Location = new Point(16, 70),
-                Size = new Size(CARD_W - 318, 28),
+                Size = new Size(CARD_W - 498, 28),
                 BackColor = UiTheme.Input,
                 ForeColor = UiTheme.Text,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Consolas", 9f)
             };
-            _btnCheckUpdate = MakeMiniBtn(L("检查固件更新", "Check Updates"), new Point(CARD_W - 292, 68), 134);
+            _btnCheckUpdate = MakeMiniBtn(L("检查固件更新", "Check Updates"), new Point(CARD_W - 472, 68), 116);
             _btnCheckUpdate.BackColor = UiTheme.AccentSoft; _btnCheckUpdate.ForeColor = UiTheme.Accent;
             _btnCheckUpdate.FlatAppearance.BorderColor = UiTheme.Accent;
             _btnCheckUpdate.Click += (s, e) => CheckFirmwareUpdates(false);
 
-            _btnOpenOfficial = MakeMiniBtn(L("雷蛇官方页", "Razer Support"), new Point(CARD_W - 150, 68), 134);
+            _btnImportStockFw = MakeMiniBtn(L("选择官方包一键更新", "Update from Stock"), new Point(CARD_W - 348, 68), 192);
+            _btnImportStockFw.BackColor = UiTheme.Accent; _btnImportStockFw.ForeColor = Color.FromArgb(6, 18, 22);
+            _btnImportStockFw.FlatAppearance.BorderSize = 0;
+            _btnImportStockFw.Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold);
+            _btnImportStockFw.Click += (s, e) => RunImportStockAndBuildVfw();
+
+            _btnOpenOfficial = MakeMiniBtn(L("雷蛇官方页", "Razer Support"), new Point(CARD_W - 156, 68), 140);
             _btnOpenOfficial.Click += (s, e) => {
                 string url = (_manifest != null && !string.IsNullOrEmpty(_manifest.OfficialSupportUrl))
                     ? _manifest.OfficialSupportUrl
@@ -1462,7 +1932,8 @@ namespace ViperConfig4
 
             _lblFwCheckResult = new Label { Location = new Point(16, 106), Size = new Size(CARD_W - 32, 22), Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold), ForeColor = UiTheme.Accent, Text = L("正在加载本地固件更新清单...", "Loading local firmware manifest...") };
 
-            cUpd.Controls.Add(new Label { Text = L("可用固件版本:", "Available Releases:"), Location = new Point(16, 140), AutoSize = true, ForeColor = UiTheme.Muted });
+            _lblFwRelTitle = new Label { Text = L("可用固件版本:", "Available Releases:"), Location = new Point(16, 140), AutoSize = true, ForeColor = UiTheme.Muted };
+            cUpd.Controls.Add(_lblFwRelTitle);
             _cmbReleases = new DarkComboBox { Location = new Point(140, 136), Width = 540 };
             _cmbReleases.SelectedIndexChanged += (s, e) => ShowSelectedReleaseDetails();
 
@@ -1582,7 +2053,7 @@ namespace ViperConfig4
             };
 
             cUpd.Controls.AddRange(new Control[] {
-                _txtManifestUrl, _btnCheckUpdate, _btnOpenOfficial, _lblFwCheckResult,
+                _txtManifestUrl, _btnCheckUpdate, _btnImportStockFw, _btnOpenOfficial, _lblFwCheckResult,
                 _cmbReleases, _lblFwSha, _txtChangelog, _btnDoUpdate, _btnDoRollback, _btnClearPersist, _btnCleanTemp, _btnReturnPrevStable, _lblFwFlashWarn
             });
             p.Controls.Add(cUpd);
@@ -1610,19 +2081,19 @@ namespace ViperConfig4
                 RefreshAdaptiveAccentAndApply(true);
             };
             _cardAppTheme.Controls.Add(_tglAutoAccent);
-            _cardAppTheme.Controls.Add(new Label
+            _lblAutoAccentTitle = new Label
             {
                 Text = L("跟随壁纸取色", "Match wallpaper color"),
                 Location = new Point(70, 50),
                 AutoSize = true,
                 ForeColor = UiTheme.Text,
                 Font = new Font("Microsoft YaHei UI", 8.9f, FontStyle.Bold)
-            });
+            };
+            _cardAppTheme.Controls.Add(_lblAutoAccentTitle);
 
-            var btnCustomColor = MakeMiniBtn(L("自定义取色...", "Pick Color..."), new Point(CARD_W - 140, 44), 124);
-            btnCustomColor.Height = 28;
-            btnCustomColor.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            btnCustomColor.Click += (s, e) => {
+            _btnCustomColor = MakeMiniBtn(L("自定义取色...", "Pick Color..."), new Point(CARD_W - 140, 44), 124);
+            _btnCustomColor.Height = 28;
+            _btnCustomColor.Click += (s, e) => {
                 using (var cd = new ColorDialog { Color = UiTheme.Accent, FullOpen = true })
                 {
                     if (cd.ShowDialog(this) != DialogResult.OK) return;
@@ -1632,7 +2103,7 @@ namespace ViperConfig4
                     RefreshAdaptiveAccentAndApply(true);
                 }
             };
-            _cardAppTheme.Controls.Add(btnCustomColor);
+            _cardAppTheme.Controls.Add(_btnCustomColor);
 
             int swW = (CARD_W - 32 - 36) / 4;
             for (int i = 0; i < 8; i++)
@@ -1668,18 +2139,18 @@ namespace ViperConfig4
                 CardTitle = L("自定义壁纸与缩放构图", "Wallpaper & Zoom / Pan"),
                 CardSubtitle = L("拖拽实时预览", "Live preview")
             };
-            var btnPickBg = MakeMiniBtn(L("选择壁纸图片", "Choose Image"), new Point(16, 48), 124);
-            btnPickBg.Height = 30;
-            btnPickBg.BackColor = UiTheme.AccentSoft; btnPickBg.ForeColor = UiTheme.Accent; btnPickBg.FlatAppearance.BorderColor = UiTheme.Accent;
-            btnPickBg.Click += (s, e) => PickCustomWallpaper();
+            _btnPickBg = MakeMiniBtn(L("选择壁纸图片", "Choose Image"), new Point(16, 48), 124);
+            _btnPickBg.Height = 30;
+            _btnPickBg.BackColor = UiTheme.AccentSoft; _btnPickBg.ForeColor = UiTheme.Accent; _btnPickBg.FlatAppearance.BorderColor = UiTheme.Accent;
+            _btnPickBg.Click += (s, e) => PickCustomWallpaper();
 
-            var btnClearBg = MakeMiniBtn(L("清除壁纸", "Clear"), new Point(148, 48), 86);
-            btnClearBg.Height = 30;
-            btnClearBg.Click += (s, e) => ClearCustomWallpaper();
+            _btnClearBg = MakeMiniBtn(L("清除壁纸", "Clear"), new Point(148, 48), 86);
+            _btnClearBg.Height = 30;
+            _btnClearBg.Click += (s, e) => ClearCustomWallpaper();
 
-            var btnResetBgTransform = MakeMiniBtn(L("复位 100% 居中", "Reset Zoom"), new Point(242, 48), 116);
-            btnResetBgTransform.Height = 30;
-            btnResetBgTransform.Click += (s, e) => {
+            _btnResetBgTransform = MakeMiniBtn(L("复位 100% 居中", "Reset Zoom"), new Point(242, 48), 116);
+            _btnResetBgTransform.Height = 30;
+            _btnResetBgTransform.Click += (s, e) => {
                 _prefs.BgZoomPct = 100; _prefs.BgOffsetX = 0; _prefs.BgOffsetY = 0;
                 _sldAppZoom.SetValueImmediate(100);
                 _sldAppOffX.SetValueImmediate(0);
@@ -1698,10 +2169,11 @@ namespace ViperConfig4
                 AutoEllipsis = true,
                 Text = ""
             };
-            _cardAppBg.Controls.AddRange(new Control[] { btnPickBg, btnClearBg, btnResetBgTransform, _lblAppBgPath });
+            _cardAppBg.Controls.AddRange(new Control[] { _btnPickBg, _btnClearBg, _btnResetBgTransform, _lblAppBgPath });
 
             // 3 颗直观比例直选按钮（告别反人类下拉框）
-            _cardAppBg.Controls.Add(new Label { Text = L("比例模式（一键切换）", "Aspect Ratio Mode"), Location = new Point(16, 108), AutoSize = true, ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.2f) });
+            _lblAppFitTitle = new Label { Text = L("比例模式（一键切换）", "Aspect Ratio Mode"), Location = new Point(16, 108), AutoSize = true, ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.2f) };
+            _cardAppBg.Controls.Add(_lblAppFitTitle);
             string[] fitLabels = {
                 L("填充裁切 (保比例)", "Cover (Ratio)"),
                 L("完整显示 (保比例)", "Contain (Ratio)"),
@@ -1725,7 +2197,7 @@ namespace ViperConfig4
             }
 
             // 图像缩放滑轨 (50% - 250%)
-            _cardAppBg.Controls.Add(new Label { Text = L("图像缩放比例", "Image Zoom"), Location = new Point(16, 170), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.5f) });
+            _lblAppZoomTitle = new Label { Text = L("图像缩放比例", "Image Zoom"), Location = new Point(16, 170), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.5f) };
             _lblAppZoomVal = new Label { Location = new Point(setHalfW - 110, 170), Size = new Size(94, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Accent, Font = new Font("Consolas", 9.0f, FontStyle.Bold) };
             _sldAppZoom = new SmoothSlider { Location = new Point(16, 190), Size = new Size(setHalfW - 32, 26), Minimum = 50, Maximum = 250, Compact = true, Accent = UiTheme.Accent };
             _sldAppZoom.SetValueImmediate(_prefs.BgZoomPct);
@@ -1738,7 +2210,7 @@ namespace ViperConfig4
 
             // 水平 / 垂直偏移并排双滑轨
             int subHalf = (setHalfW - 32 - 14) / 2;
-            _cardAppBg.Controls.Add(new Label { Text = L("水平位置 (X)", "Pan X"), Location = new Point(16, 226), AutoSize = true, ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.2f) });
+            _lblAppOffXTitle = new Label { Text = L("水平位置 (X)", "Pan X"), Location = new Point(16, 226), AutoSize = true, ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.2f) };
             _lblAppOffXVal = new Label { Location = new Point(16 + subHalf - 64, 226), Size = new Size(64, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Cyan, Font = new Font("Consolas", 8.4f, FontStyle.Bold) };
             _sldAppOffX = new SmoothSlider { Location = new Point(16, 246), Size = new Size(subHalf, 24), Minimum = -100, Maximum = 100, Compact = true, Accent = UiTheme.Cyan };
             _sldAppOffX.SetValueImmediate(_prefs.BgOffsetX);
@@ -1760,7 +2232,7 @@ namespace ViperConfig4
                 RebuildWallpaperCache();
                 _prefs.Save();
             };
-            _cardAppBg.Controls.AddRange(new Control[] { _lblAppZoomVal, _sldAppZoom, _lblAppOffXVal, _sldAppOffX, _lblAppOffYTitle, _lblAppOffYVal, _sldAppOffY });
+            _cardAppBg.Controls.AddRange(new Control[] { _lblAppZoomTitle, _lblAppZoomVal, _sldAppZoom, _lblAppOffXTitle, _lblAppOffXVal, _sldAppOffX, _lblAppOffYTitle, _lblAppOffYVal, _sldAppOffY });
             p.Controls.Add(_cardAppBg);
 
             // Card 3（右栏）：全维度透明度与边框流光（全部 0%-100% 直观百分比）
@@ -1775,7 +2247,7 @@ namespace ViperConfig4
             };
 
             // 1. 背景暗化
-            _cardAppAlpha.Controls.Add(new Label { Text = L("壁纸暗化遮罩（越高文字越清晰）", "Wallpaper Dimming"), Location = new Point(16, 48), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) });
+            _lblAppDimTitle = new Label { Text = L("壁纸暗化遮罩（越高文字越清晰）", "Wallpaper Dimming"), Location = new Point(16, 48), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) };
             _lblAppDimVal = new Label { Location = new Point(alphaW - 96, 48), Size = new Size(80, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Accent, Font = new Font("Consolas", 8.8f, FontStyle.Bold) };
             _sldAppDim = new SmoothSlider { Location = new Point(16, 66), Size = new Size(alphaW - 32, 22), Minimum = 60, Maximum = 240, Compact = true, Accent = UiTheme.Accent };
             _sldAppDim.SetValueImmediate(_prefs.BgDimAlpha);
@@ -1787,7 +2259,7 @@ namespace ViperConfig4
             };
 
             // 2. 卡片不透明度
-            _cardAppAlpha.Controls.Add(new Label { Text = L("卡片不透明度", "Card Opacity"), Location = new Point(16, 94), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) });
+            _lblAppCardTitle = new Label { Text = L("卡片不透明度", "Card Opacity"), Location = new Point(16, 94), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) };
             _lblAppCardVal = new Label { Location = new Point(alphaW - 96, 94), Size = new Size(80, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Cyan, Font = new Font("Consolas", 8.8f, FontStyle.Bold) };
             _sldAppCard = new SmoothSlider { Location = new Point(16, 112), Size = new Size(alphaW - 32, 22), Minimum = 80, Maximum = 255, Compact = true, Accent = UiTheme.Cyan };
             _sldAppCard.SetValueImmediate(_prefs.CardAlpha);
@@ -1800,7 +2272,7 @@ namespace ViperConfig4
             };
 
             // 3. 边框透明度 (0% ~ 100%)
-            _cardAppAlpha.Controls.Add(new Label { Text = L("边框透明度（拉到 0% 隐藏所有边框）", "Border Opacity (0% = Borderless)"), Location = new Point(16, 140), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) });
+            _lblAppBorderAlphaTitle = new Label { Text = L("边框透明度（拉到 0% 隐藏所有边框）", "Border Opacity (0% = Borderless)"), Location = new Point(16, 140), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) };
             _lblAppBorderAlphaVal = new Label { Location = new Point(alphaW - 96, 140), Size = new Size(80, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Accent, Font = new Font("Consolas", 8.8f, FontStyle.Bold) };
             _sldAppBorderAlpha = new SmoothSlider { Location = new Point(16, 158), Size = new Size(alphaW - 32, 22), Minimum = 0, Maximum = 255, Compact = true, Accent = UiTheme.Accent };
             _sldAppBorderAlpha.SetValueImmediate(_prefs.BorderAlpha);
@@ -1814,7 +2286,7 @@ namespace ViperConfig4
             };
 
             // 4. 选项 / 控件透明度 (35% ~ 100%)
-            _cardAppAlpha.Controls.Add(new Label { Text = L("选项 / 按钮不透明度", "Controls / Options Opacity"), Location = new Point(16, 186), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) });
+            _lblAppCtlAlphaTitle = new Label { Text = L("选项 / 按钮不透明度", "Controls / Options Opacity"), Location = new Point(16, 186), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) };
             _lblAppCtlAlphaVal = new Label { Location = new Point(alphaW - 96, 186), Size = new Size(80, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Cyan, Font = new Font("Consolas", 8.8f, FontStyle.Bold) };
             _sldAppCtlAlpha = new SmoothSlider { Location = new Point(16, 204), Size = new Size(alphaW - 32, 22), Minimum = 90, Maximum = 255, Compact = true, Accent = UiTheme.Cyan };
             _sldAppCtlAlpha.SetValueImmediate(_prefs.ControlAlpha);
@@ -1827,7 +2299,7 @@ namespace ViperConfig4
             };
 
             // 5. 边框主题流光染色
-            _cardAppAlpha.Controls.Add(new Label { Text = L("边框主题色强度", "Border Theme Tint"), Location = new Point(16, 232), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) });
+            _lblAppBorderTitle = new Label { Text = L("边框主题色强度", "Border Theme Tint"), Location = new Point(16, 232), AutoSize = true, ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.3f) };
             _lblAppBorderVal = new Label { Location = new Point(alphaW - 96, 232), Size = new Size(80, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = UiTheme.Accent, Font = new Font("Consolas", 8.8f, FontStyle.Bold) };
             _sldAppBorder = new SmoothSlider { Location = new Point(16, 250), Size = new Size(alphaW - 32, 22), Minimum = 0, Maximum = 100, Compact = true, Accent = UiTheme.Accent };
             _sldAppBorder.SetValueImmediate(_prefs.BorderTintPct);
@@ -1838,18 +2310,89 @@ namespace ViperConfig4
             };
 
             _cardAppAlpha.Controls.AddRange(new Control[] {
-                _lblAppDimVal, _sldAppDim,
-                _lblAppCardVal, _sldAppCard,
-                _lblAppBorderAlphaVal, _sldAppBorderAlpha,
-                _lblAppCtlAlphaVal, _sldAppCtlAlpha,
-                _lblAppBorderVal, _sldAppBorder
+                _lblAppDimTitle, _lblAppDimVal, _sldAppDim,
+                _lblAppCardTitle, _lblAppCardVal, _sldAppCard,
+                _lblAppBorderAlphaTitle, _lblAppBorderAlphaVal, _sldAppBorderAlpha,
+                _lblAppCtlAlphaTitle, _lblAppCtlAlphaVal, _sldAppCtlAlpha,
+                _lblAppBorderTitle, _lblAppBorderVal, _sldAppBorder
             });
             p.Controls.Add(_cardAppAlpha);
+
+            // Card 3b：右下角系统托盘与 Windows 开机自启
+            _cardAppTray = new CardPanel
+            {
+                Location = new Point(0, 500),
+                Size = new Size(CARD_W, 178),
+                CardTitle = L("右下角系统托盘与开机自启", "System Tray & Windows Auto-Start"),
+                CardSubtitle = L("粉色小猫头托盘图标 · 0% 待机 CPU · 免管理员权限", "Tray icon · 0% idle CPU · No admin required")
+            };
+            _tglMinToTray = new ToggleSwitch { Location = new Point(16, 48), OnColor = UiTheme.Accent };
+            _tglMinToTray.CheckedChanged += (s, e) => {
+                if (_loadingUi) return;
+                _prefs.MinimizeToTray = _tglMinToTray.Checked;
+                _prefs.Save();
+                SyncTrayAndStartupUi();
+                SetStatus(_prefs.MinimizeToTray
+                    ? L("✓ 已开启：最小化或点右上角 × 将收进右下角任务栏托盘（右键托盘图标可彻底退出）", "✓ Enabled: Minimize or Close hides to system tray (right-click tray icon to exit)")
+                    : L("✓ 已关闭：点击右上角 × 将直接退出程序", "✓ Disabled: Close button exits the app directly"), UiTheme.Accent);
+            };
+            _lblMinToTrayTitle = new Label
+            {
+                Text = L("最小化 / 点击右上角 × 时收进右下角任务栏托盘（不退出，单击或双击托盘图标恢复）", "Minimize / Close to system tray instead of exiting (click tray icon to restore)"),
+                Location = new Point(72, 50), ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold)
+            };
+            _btnTrayNow = MakeMiniBtn(L("立即收进托盘", "Hide to Tray"), new Point(CARD_W - 140, 46), 124);
+            _btnTrayNow.Height = 28;
+            _btnTrayNow.BackColor = UiTheme.CyanSoft; _btnTrayNow.ForeColor = UiTheme.Cyan; _btnTrayNow.FlatAppearance.BorderColor = UiTheme.Cyan;
+            _btnTrayNow.Click += (s, e) => HideToTray(true);
+
+            _tglStartWithWin = new ToggleSwitch { Location = new Point(16, 86), OnColor = UiTheme.Accent };
+            _tglStartWithWin.CheckedChanged += (s, e) => {
+                if (_loadingUi) return;
+                SetWindowsAutoStart(_tglStartWithWin.Checked);
+            };
+            _lblStartWithWinTitle = new Label
+            {
+                Text = L("Windows 开机自动启动（写入当前用户 HKCU\\...\\Run，移动 .exe 后启动自动更新路径）", "Start automatically with Windows (HKCU Run, auto-updates path if .exe moved)"),
+                Location = new Point(72, 88), ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold)
+            };
+
+            _tglStartInTray = new ToggleSwitch { Location = new Point(16, 120), OnColor = UiTheme.Cyan };
+            _tglStartInTray.CheckedChanged += (s, e) => {
+                if (_loadingUi) return;
+                _prefs.StartMinimizedToTray = _tglStartInTray.Checked;
+                _prefs.Save();
+                if (!_previewMode && WinStartupHelper.IsEnabled("ViperConfig4"))
+                {
+                    string err;
+                    WinStartupHelper.SetEnabled("ViperConfig4", true, _prefs.StartMinimizedToTray, out err);
+                }
+                SetStatus(_prefs.StartMinimizedToTray
+                    ? L("✓ 开机自启时将静默收进右下角托盘（--tray），不弹出窗口打扰桌面", "✓ Auto-start will launch silently in system tray (--tray)")
+                    : L("✓ 开机自启时将直接显示主窗口", "✓ Auto-start will show the main window"), UiTheme.Cyan);
+            };
+            _lblStartInTrayTitle = new Label
+            {
+                Text = L("开机自启时静默收进右下角托盘（--tray 参数，默认推荐开启）", "Start silently minimized to system tray on Windows boot (--tray, recommended)"),
+                Location = new Point(72, 122), ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.4f)
+            };
+            _lblTrayHint = new Label
+            {
+                Text = L("提示：本工具绝不拦截 Windows 关机/重启；板载参数已写入鼠标 Flash，不开机自启同样生效（仅需软件宏或随手微调时建议开启托盘/自启）。",
+                         "Tip: Never blocks Windows shutdown. Onboard mouse settings persist in Flash even without auto-start."),
+                Location = new Point(16, 150), ForeColor = UiTheme.Dim, Font = new Font("Microsoft YaHei UI", 7.9f)
+            };
+            _cardAppTray.Controls.AddRange(new Control[] {
+                _tglMinToTray, _lblMinToTrayTitle, _btnTrayNow,
+                _tglStartWithWin, _lblStartWithWinTitle,
+                _tglStartInTray, _lblStartInTrayTitle, _lblTrayHint
+            });
+            p.Controls.Add(_cardAppTray);
 
             // Card 4：Windows 系统竞技设置 & 窗口大小/默认外观重置
             _cardAppSys = new CardPanel
             {
-                Location = new Point(0, 500),
+                Location = new Point(0, 692),
                 Size = new Size(CARD_W, 126),
                 CardTitle = L("Windows 竞技系统设置与重置", "Windows Gaming Settings & Reset"),
                 CardSubtitle = L("修改系统设置即刻生效 · 无需重启电脑", "Applies immediately")
@@ -1871,18 +2414,52 @@ namespace ViperConfig4
             _tglWinEppSys = new ToggleSwitch { Location = new Point(CARD_W - 62, 49), OnColor = UiTheme.Err };
             _tglWinEppSys.CheckedChanged += (s, e) => { if (!_loadingUi) SetWindowsPointerPrecision(_tglWinEppSys.Checked); };
 
-            var btnResetWin = MakeMiniBtn(L("重置窗口尺寸 (1220×770)", "Reset Window (1220×770)"), new Point(16, 84), 196);
-            btnResetWin.Height = 28;
-            btnResetWin.Click += (s, e) => {
-                WindowState = FormWindowState.Normal;
-                Size = new Size(1220, 770);
-                _prefs.WinWidth = 1220; _prefs.WinHeight = 770; _prefs.Save();
-                DoResponsiveRelayout();
+            _tglUiAnim = new ToggleSwitch { Location = new Point(16, 84), OnColor = UiTheme.Accent };
+            _tglUiAnim.SetCheckedSilent(_prefs.EnableUiAnimations);
+            _tglUiAnim.CheckedChanged += (s, e) => {
+                if (_loadingUi) return;
+                _prefs.EnableUiAnimations = _tglUiAnim.Checked;
+                UiTheme.AnimationsEnabled = _prefs.EnableUiAnimations;
+                _prefs.Save();
+                SetStatus(_prefs.EnableUiAnimations
+                    ? L("✓ 已开启界面丝滑动画与平滑缩放（静止自动停表，待机 0% CPU）", "✓ Smooth UI animations & scaling enabled (0% idle CPU)")
+                    : L("✓ 已关闭界面动画效果（切页与控件切换改为瞬时无动画模式）", "✓ UI animations disabled (instant response mode)"), UiTheme.Accent);
+            };
+            _lblUiAnimTitle = new Label
+            {
+                Text = L("界面丝滑动画与平滑缩放（切页滑入 / 导航流光指示条 / 控件 60fps 缓动 / 平滑缩放重置）", "Smooth UI Animations & Scaling (page transitions, dock indicator, 60fps easing)"),
+                Location = new Point(72, 86), ForeColor = UiTheme.Text, Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold)
             };
 
-            var btnResetVisual = MakeMiniBtn(L("一键恢复默认外观与透明度", "Reset Visual Defaults"), new Point(224, 84), 204);
-            btnResetVisual.Height = 28;
-            btnResetVisual.Click += (s, e) => {
+            _lblVerifiedDevInfo = new Label
+            {
+                Location = new Point(16, 120), ForeColor = UiTheme.Muted, Font = new Font("Microsoft YaHei UI", 8.4f),
+                Text = ""
+            };
+            _btnResetVerifiedDevs = MakeMiniBtn(L("清除新机认证记录", "Reset Verified Gate"), new Point(CARD_W - 180, 118), 164);
+            _btnResetVerifiedDevs.Height = 28;
+            _btnResetVerifiedDevs.BackColor = UiTheme.WarnSoft;
+            _btnResetVerifiedDevs.ForeColor = UiTheme.Warn;
+            _btnResetVerifiedDevs.FlatAppearance.BorderColor = UiTheme.Warn;
+            _btnResetVerifiedDevs.Click += (s, e) => {
+                if (MessageBox.Show(this,
+                    L("确认清除本机已通过的原厂设备认证记录？\n\n清除后，下次点开驱动（或重新插拔鼠标）将再次触发「新机强制原厂硬件验证」弹窗。",
+                      "Clear verified genuine mouse records?\n\nNext launch will trigger the mandatory genuine hardware verification gate again."),
+                    L("重置新机认证记录", "Reset Hardware Verification Gate"),
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                _prefs.ClearVerifiedDevices();
+                _prefs.Save();
+                SyncAnimAndVerifyUi();
+                SetStatus(L("✓ 已清除原厂设备认证记录，下次启动驱动将强制重新验证新机。", "✓ Cleared verified records; next launch will require hardware verification."), UiTheme.Warn);
+            };
+
+            _btnResetWin = MakeMiniBtn(L("重置适配窗口尺寸", "Reset Adaptive Window"), new Point(16, 156), 196);
+            _btnResetWin.Height = 28;
+            _btnResetWin.Click += (s, e) => AnimateResetWindowBounds();
+
+            _btnResetVisual = MakeMiniBtn(L("一键恢复默认外观与透明度", "Reset Visual Defaults"), new Point(224, 84), 204);
+            _btnResetVisual.Height = 28;
+            _btnResetVisual.Click += (s, e) => {
                 _prefs.BgDimAlpha = 165; _prefs.CardAlpha = 212; _prefs.BorderAlpha = 215; _prefs.ControlAlpha = 220; _prefs.BorderTintPct = 36;
                 _sldAppDim.SetValueImmediate(_prefs.BgDimAlpha);
                 _sldAppCard.SetValueImmediate(_prefs.CardAlpha);
@@ -1897,10 +2474,12 @@ namespace ViperConfig4
                 SetStatus(L("✓ 已恢复默认透明度与边框流光设置", "✓ Visual defaults restored"), UiTheme.Accent);
             };
 
-            _cardAppSys.Controls.AddRange(new Control[] { _lblWinEppSys, _btnForceOffEppSys, _tglWinEppSys, btnResetWin, btnResetVisual });
+            _cardAppSys.Controls.AddRange(new Control[] { _lblWinEppSys, _btnForceOffEppSys, _tglWinEppSys, _tglUiAnim, _lblUiAnimTitle, _lblVerifiedDevInfo, _btnResetVerifiedDevs, _btnResetWin, _btnResetVisual });
             p.Controls.Add(_cardAppSys);
 
             SyncAppearancePageUi();
+            SyncTrayAndStartupUi();
+            SyncAnimAndVerifyUi();
             SyncWindowsEppUi();
         }
     }

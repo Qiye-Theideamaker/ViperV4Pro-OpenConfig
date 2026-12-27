@@ -1,6 +1,36 @@
 # 更新日志（Changelog）
 
+> **【刷机须知】本工具与方案仅基于原厂正品标准硬件测试验证。市面上部分第三方搬板或魔改鼠标可能存在非原厂硬件差异，强行刷机存在变砖风险；工具已启用原厂硬件特征校验，请务必确认主板来源后再操作。**
+
 本项目仅支持 **Razer Viper V4 Pro**（有线 `PID 0x00E5` / 无线 `PID 0x00E6`，Focus Pro 50K Gen-3 传感器）。所有固件补丁均基于雷蛇官方 `v1.04.01_r1` 更新器在用户本地即时生成，并附带 100% 逐字节原厂回滚包。
+
+---
+
+## [v1.13.03] - 2026-12-28（紧急安全更新：防变砖原厂硬件特征校验 + 全新流式 UI 优化 + 接收器 3 路灯光对齐 + 免管理员更新与系统托盘）
+
+> **紧急更新与兼容性说明**：近期收到极个别用户刷写异常/变砖反馈，经排查均与非原厂标准硬件差异有关。本版本作为紧急安全更新，将驱动客户端升级至 **`v1.13.03`** 并同步升级离线补丁生成器 **`PatchBuilderV7.cs`**（内置原厂硬件特征强校验）。固件本体仍保持 **`v1.13.00`**，已刷 `v1.13.00` 的正品用户直接替换新版驱动即可，无需重刷固件。
+
+- **紧急防变砖保护 · 原厂硬件特征强校验与新机验证门槛（驱动 + `PatchBuilderV7`）**：
+  - 固件页与项目文档置顶通用【刷机须知】免责声明，任何固件更新、原厂无损回滚、回到上一正式版操作以及本地补丁构建前均强制执行原厂硬件特征完整性校验（并强提醒先拔掉无线接收器、保持 USB 有线直连）；
+  - 首次打开驱动或换接未认证的新鼠标时强制执行原厂硬件验证门槛（支持记住多台已认证设备的脱敏指纹，验证通过后日常无线/有线切换免重复插线，设置页可随时清除重测）；
+  - 校验未通过时按用户可排查大类给出清晰提示与诊断码（`HW-E01` 连接/型号、`HW-E02` 通信占用、`HW-E03` 固件状态、`HW-E04` 硬件特征不一致），不暴露底层防伪实现细节。
+- **无线接收器 3 路独立 LED 指示灯顺序修复**：
+  - 修复 V4 Pro 无线接收器 3 路独立 LED 物理通道与界面 LED 1/2/3 顺序错位问题，读/写双向对齐，界面设置与实体灯光显示完全一一对应。
+- **全新流式丝滑 UI 引擎升级与多处排版修复**：
+  - 升级零内存泄漏、静止 0% CPU 的轻量弹簧动效引擎：新增回报率/传感器刷新率滑动胶囊、惯性平滑滚轮、切页卡片级联展开、顶部轻提示条、Fluent 光效及 Per-Monitor V2 高 DPI 60fps 平滑缩放，设置页可随时开关动效；
+  - 精简顶栏，移除冗余的「简洁 / 专家」模式切换栏；多档位 DPI 卡片高度随当前档位数（1–5 档）动态伸缩消除空白；彻底修复首次打开驱动时预设卡片折叠、传感页按钮重叠与底部提示裁切问题，并内置 `--selftest` 5 档缩放溢出审计（`1.0x / 1.25x / 1.5x / 1.75x / 2.0x`）。
+- **免管理员本地更新向导与进程监控优化**：
+  - 优化本地更新向导的免管理员启动与进程监控机制，增加异常提前退出告警，彻底修复部分系统环境下更新向导异常闪退导致写入或回滚失败的问题。
+- **右下角任务栏系统托盘 + Windows 开机自启**：
+  - 设置页新增独立卡片：支持最小化 / 点击右上角 × 收进右下角托盘（0% 待机 CPU，绝不拦截 Windows 关机），右键菜单支持显示主界面 / 开关开机自启 / 暂停全部宏 / 彻底退出；支持免管理员写入当前用户开机自启（移动路径自动同步）及 `--tray` 静默启动。
+
+### English Changelog (Driver `v1.13.03` · Urgent Anti-Brick Hardware Gate · Fluid Spring UI · 3-LED Alignment Fix · Non-Admin Updater & System Tray)
+
+- **Urgent Anti-Brick Genuine Hardware Verification (`ViperConfig4` + `PatchBuilderV7`)**: Added mandatory genuine hardware integrity verification before flashing, stock rollback, patch generation, and first-time mouse onboarding to protect against bricking risks on non-standard modified units. Displays clear user-friendly status and categorized diagnostic codes (`HW-E01`–`HW-E04`) without exposing internal anti-tamper implementation details, along with the top-level Flashing Notice banner.
+- **Wireless Dongle 3-LED Channel Alignment Fix**: Fixed the physical-to-UI channel order mismatch across the 3 independent LEDs on the V4 Pro wireless receiver for both read and write paths.
+- **Fluid Spring UI Engine & Layout Fixes**: Upgraded to a zero-leak spring animation engine (0% idle CPU) with sliding pill selectors, kinetic smooth scrolling, staggered card cascade, floating toast pill, Per-Monitor V2 high-DPI scaling, dynamic 1–5 stage DPI card sizing (zero blank space), streamlined top bar (removed redundant Simple/Expert switch), and fixes for first-open layout collapse, Sensor page button overlap, and bottom hint clipping. Verified across 5 DPI scales (`1.0x–2.0x`).
+- **Improved Non-Admin Updater Launch & Monitoring**: Refined non-admin local updater startup and exit monitoring with early-exit warnings, fixing silent crashes during flashing or rollback on certain Windows setups.
+- **System Tray & Windows Auto-Start**: Added minimize/close-to-tray (0% idle CPU, never blocks Windows shutdown), context menu controls, non-admin HKCU auto-start with automatic path syncing, and `--tray` silent startup.
 
 ---
 

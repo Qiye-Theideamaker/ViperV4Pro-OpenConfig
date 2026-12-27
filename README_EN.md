@@ -1,5 +1,7 @@
 # ViperConfig 4 — Open-Source Offline Driver & Sensor Tuning Suite for Razer Viper V4 Pro
 
+> **[Flashing Notice] This tool and firmware are verified ONLY on genuine stock factory hardware. Some third-party re-shelled or modified mice may contain non-stock hardware differences that risk bricking if flashed; genuine hardware verification is enabled—please verify your PCB origin before proceeding.**
+
 [简体中文](README.md) | **English**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)
@@ -12,7 +14,7 @@
 
 Source code for a **zero-dependency, Synapse-free** open-source configuration tool and onboard Flash-persistent firmware patch builder engineered exclusively for the **Razer Viper V4 Pro (Focus Pro 50K Gen-3 optical sensor)**.
 
-> **Current Version**: **Driver `v1.13.02` · Firmware `v1.13.00` (byte-exact stock rollback `v1.13.99`).** Includes all borderless dark-UI and narrow-window/high-DPI fixes from `v1.15.00`, splits **Polling Rate (`1000 / 2000 / 4000 / 8000 Hz`)** and **Sensor Refresh (`1K / 2K / 4K / 8K / 16K` direct numeric tiers with built-in guards)** into two clean rows, unlocks **all-tier Frame Sync ON/OFF (including official 16K Async & low-polling high-refresh combinations)**, adds automatic firmware-upgrade 8B slot migration, triple keyboard/CLI freeze recovery, and accurate live SPI register readback showing real USB polling + sensor scan rate (see [CHANGELOG.md](CHANGELOG.md)).
+> **Current Version (Urgent Security & Fluid UI Update)**: **Driver `v1.13.03` · Firmware `v1.13.00` (byte-exact stock rollback).** In response to reported bricking risks on non-standard modified units, introduces **genuine hardware integrity verification & first-launch onboarding gate** (enforced in both `ViperConfig4` and `PatchBuilderV7`), a **zero-leak fluid spring UI engine** (0% idle CPU, dynamic 1–5 stage DPI card sizing, streamlined top bar, first-open layout fix, Per-Monitor V2 high-DPI scaling), **wireless dongle 3-LED physical-to-UI channel alignment fix**, **improved non-admin local updater launch & process monitoring**, and **system tray minimization + Windows auto-start (`--tray`)** (see [CHANGELOG.md](CHANGELOG.md)).
 
 > **Authors, Source-Only & License Policy**:  
 > - **Co-Authors**: Jointly developed and maintained by **`Qiye-Theideamaker`** and **`loannes`** for personal learning, research, and non-profit use only.  

@@ -71,6 +71,72 @@ namespace ViperConfig4
         public static int BorderAlpha = 220;     // 边框透明度 (0..255)
         public static int ControlAlpha = 220;    // 选项/按钮/内部控件透明度 (80..255)
 
+        // 全局 DPI 自由缩放标尺（随 Per-Monitor V2 与 WM_DPICHANGED 实时刷新）与动画开关
+        public static float DpiScale = 1.0f;
+        public static bool AnimationsEnabled = true;
+
+        // 零泄漏共享字体缓存（杜绝 OnPaint 频繁 new Font 造成 GDI 句柄抖动与 GC 压力）
+        public static readonly Font FontCardTitle   = new Font("Microsoft YaHei UI", 10.0f, FontStyle.Bold);
+        public static readonly Font FontCardSub     = new Font("Microsoft YaHei UI", 8.3f);
+        public static readonly Font FontPresetTitle = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold);
+        public static readonly Font FontPresetSub   = new Font("Microsoft YaHei UI", 7.8f);
+        public static readonly Font FontTagBold     = new Font("Microsoft YaHei UI", 7.3f, FontStyle.Bold);
+        public static readonly Font FontSegBold     = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+        public static readonly Font FontPillBold    = new Font("Microsoft YaHei UI", 8.7f, FontStyle.Bold);
+        public static readonly Font FontNavGlyph    = new Font("Segoe UI Symbol", 12.0f, FontStyle.Regular);
+        public static readonly Font FontNavCap      = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular);
+        public static readonly Font FontNavCapBold  = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Bold);
+        public static readonly Font FontToast       = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+
+        public static int S(int px)
+        {
+            if (px == 0) return 0;
+            int v = (int)Math.Round(px * DpiScale);
+            return px > 0 ? Math.Max(1, v) : Math.Min(-1, v);
+        }
+
+        public static float Sf(float px) { return px * DpiScale; }
+
+        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        /// <summary>启用 Windows 10/11 Per-Monitor V2 DPI 感知（老系统平滑降级至 System DPI Aware）。</summary>
+        public static void EnablePerMonitorV2Dpi()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+            }
+            catch { }
+            try { SetProcessDPIAware(); } catch { }
+        }
+
+        /// <summary>获取窗体当前所在显示器的真实 DPI 缩放倍率（1.0 / 1.25 / 1.5 / 1.75 / 2.0 ...）。</summary>
+        public static float QueryWindowDpiScale(Control c)
+        {
+            try
+            {
+                if (c != null && c.IsHandleCreated)
+                {
+                    uint dpi = GetDpiForWindow(c.Handle);
+                    if (dpi >= 96 && dpi <= 480) return dpi / 96.0f;
+                }
+            }
+            catch { }
+            try
+            {
+                if (c != null)
+                {
+                    using (var g = c.CreateGraphics())
+                        if (g.DpiX >= 96f) return g.DpiX / 96.0f;
+                }
+            }
+            catch { }
+            return 1.0f;
+        }
+
         // 8 套 精选主题色预设
         public static readonly string[] PresetNamesZh = { "翡翠毒蝰", "科技天蓝", "樱花猫粉", "幻影电紫", "落日炽橙", "鎏金琥珀", "绯红战意", "极简霜白" };
         public static readonly string[] PresetNamesEn = { "Emerald", "Sky Blue", "Sakura", "Violet", "Sunset", "Amber", "Crimson", "Frost" };
@@ -429,6 +495,116 @@ namespace ViperConfig4
         public int WinWidth = 1220;
         public int WinHeight = 770;
         public string LastSeenFwVersion = "";
+        public bool MinimizeToTray = false;
+        public bool StartMinimizedToTray = true;
+        public bool EnableUiAnimations = true;
+        public string VerifiedDeviceHashes = "";
+
+        static string GetLocalMachineSalt()
+        {
+            string guid = "";
+            try
+            {
+                using (var rk = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64))
+                using (var sub = rk.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography", false))
+                {
+                    if (sub != null)
+                    {
+                        object v = sub.GetValue("MachineGuid");
+                        if (v != null) guid = v.ToString().Trim();
+                    }
+                }
+            }
+            catch { }
+            if (string.IsNullOrEmpty(guid))
+                guid = (Environment.MachineName ?? "") + "|" + (Environment.UserName ?? "");
+            return "VC4_HWGATE_V1|" + guid.ToUpperInvariant();
+        }
+
+        static string ComputeLocalTokenMac(string baseHash)
+        {
+            string norm = (baseHash ?? "").Trim().ToUpperInvariant();
+            byte[] raw = Encoding.UTF8.GetBytes(GetLocalMachineSalt() + "|" + norm);
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(raw);
+                return BitConverter.ToString(h, 0, 8).Replace("-", "");
+            }
+        }
+
+        static bool TryParseVerifiedToken(string token, out string baseHash)
+        {
+            baseHash = "";
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            string t = token.Trim().ToUpperInvariant();
+            // 严防记事本手改或跨机复制：必须严格为 V4P:<16HEX>:<16HEX_MAC> 且通过本机 MachineGuid 验签！
+            string[] segs = t.Split(':');
+            if (segs.Length != 3) return false;
+            if (segs[0] != "V4P" || segs[1].Length != 16 || segs[2].Length != 16) return false;
+            string cand = segs[0] + ":" + segs[1];
+            string expectedMac = ComputeLocalTokenMac(cand);
+            if (!segs[2].Equals(expectedMac, StringComparison.Ordinal)) return false;
+            baseHash = cand;
+            return true;
+        }
+
+        public bool HasAnyVerifiedDevice()
+        {
+            return VerifiedDeviceCount() > 0;
+        }
+
+        public int VerifiedDeviceCount()
+        {
+            if (string.IsNullOrWhiteSpace(VerifiedDeviceHashes)) return 0;
+            string[] parts = VerifiedDeviceHashes.Split(new char[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            int cnt = 0;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string bh;
+                if (TryParseVerifiedToken(parts[i], out bh)) cnt++;
+            }
+            return cnt;
+        }
+
+        public bool IsDeviceVerified(string hash)
+        {
+            if (string.IsNullOrWhiteSpace(hash) || string.IsNullOrWhiteSpace(VerifiedDeviceHashes)) return false;
+            string norm = hash.Trim().ToUpperInvariant();
+            string[] parts = VerifiedDeviceHashes.Split(new char[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string bh;
+                if (TryParseVerifiedToken(parts[i], out bh) && bh.Equals(norm, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        public void AddVerifiedDevice(string hash)
+        {
+            if (string.IsNullOrWhiteSpace(hash)) return;
+            string norm = hash.Trim().ToUpperInvariant();
+            if (!norm.StartsWith("V4P:", StringComparison.Ordinal) || norm.Length != 20) return;
+            if (IsDeviceVerified(norm)) return;
+            // 仅保留本机验签合法的条目，自动清理无效/篡改/旧格式残留
+            var validList = new System.Collections.Generic.List<string>();
+            if (!string.IsNullOrWhiteSpace(VerifiedDeviceHashes))
+            {
+                string[] parts = VerifiedDeviceHashes.Split(new char[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string bh;
+                    if (TryParseVerifiedToken(parts[i], out bh)) validList.Add(parts[i].Trim().ToUpperInvariant());
+                }
+            }
+            validList.Add(norm + ":" + ComputeLocalTokenMac(norm));
+            VerifiedDeviceHashes = string.Join(",", validList.ToArray());
+        }
+
+        public void ClearVerifiedDevices()
+        {
+            VerifiedDeviceHashes = "";
+        }
 
         static string PrefsPath
         {
@@ -470,9 +646,13 @@ namespace ViperConfig4
                     else if (k == "AutoAccentFromBg") p.AutoAccentFromBg = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                     else if (k == "AccentRgb" && int.TryParse(v, out iv)) p.AccentRgb = iv;
                     else if (k == "BorderTintPct" && int.TryParse(v, out iv)) p.BorderTintPct = Math.Max(0, Math.Min(100, iv));
-                    else if (k == "WinWidth" && int.TryParse(v, out iv)) p.WinWidth = Math.Max(960, Math.Min(3840, iv));
-                    else if (k == "WinHeight" && int.TryParse(v, out iv)) p.WinHeight = Math.Max(640, Math.Min(2160, iv));
+                    else if (k == "WinWidth" && int.TryParse(v, out iv)) p.WinWidth = Math.Max(760, Math.Min(3840, iv));
+                    else if (k == "WinHeight" && int.TryParse(v, out iv)) p.WinHeight = Math.Max(520, Math.Min(2160, iv));
                     else if (k == "LastSeenFwVersion") p.LastSeenFwVersion = v;
+                    else if (k == "MinimizeToTray") p.MinimizeToTray = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k == "StartMinimizedToTray") p.StartMinimizedToTray = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k == "EnableUiAnimations") p.EnableUiAnimations = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k == "VerifiedDeviceHashes") p.VerifiedDeviceHashes = v;
                 }
             }
             catch { }
@@ -499,12 +679,201 @@ namespace ViperConfig4
                 sb.AppendLine("WinWidth=" + WinWidth);
                 sb.AppendLine("WinHeight=" + WinHeight);
                 sb.AppendLine("LastSeenFwVersion=" + (LastSeenFwVersion ?? ""));
+                sb.AppendLine("MinimizeToTray=" + (MinimizeToTray ? "1" : "0"));
+                sb.AppendLine("StartMinimizedToTray=" + (StartMinimizedToTray ? "1" : "0"));
+                sb.AppendLine("EnableUiAnimations=" + (EnableUiAnimations ? "1" : "0"));
+                sb.AppendLine("VerifiedDeviceHashes=" + (VerifiedDeviceHashes ?? ""));
                 string p = PrefsPath;
                 string dir = Path.GetDirectoryName(p);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(p, sb.ToString(), Encoding.UTF8);
             }
             catch { }
+        }
+    }
+
+    /// <summary>
+    /// Windows 当前用户开机自启工具（HKCU\...\Run，免管理员权限，支持静默收进右下角系统托盘）。
+    /// </summary>
+    public static class WinStartupHelper
+    {
+        const string RUN_KEY = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        public static bool IsEnabled(string appKey)
+        {
+            try
+            {
+                using (var rk = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RUN_KEY, false))
+                {
+                    if (rk == null) return false;
+                    object v = rk.GetValue(appKey);
+                    return v != null && !string.IsNullOrWhiteSpace(v.ToString());
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool SetEnabled(string appKey, bool enable, bool startInTray, out string err)
+        {
+            err = null;
+            try
+            {
+                using (var rk = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RUN_KEY, true)
+                             ?? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RUN_KEY))
+                {
+                    if (rk == null) { err = "无法打开当前用户注册表 Run 键"; return false; }
+                    if (enable)
+                    {
+                        string exe = Application.ExecutablePath;
+                        string cmd = startInTray ? ("\"" + exe + "\" --tray") : ("\"" + exe + "\"");
+                        rk.SetValue(appKey, cmd, Microsoft.Win32.RegistryValueKind.String);
+                    }
+                    else
+                    {
+                        if (rk.GetValue(appKey) != null) rk.DeleteValue(appKey, false);
+                    }
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return false;
+            }
+        }
+
+        public static void SyncPathIfEnabled(string appKey, bool startInTray)
+        {
+            try
+            {
+                if (!IsEnabled(appKey)) return;
+                string dummy;
+                SetEnabled(appKey, true, startInTray, out dummy);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>
+    /// 全局单时钟物理弹簧与流体动画调度器（所有动画共享 1 个按需启停的 60fps Timer，
+    /// 静止时自动 Stop 归 0% CPU、0 唤醒、0 内存分配，绝不抢占鼠标回报率）。
+    /// </summary>
+    public static class FluidMotion
+    {
+        sealed class TaskItem
+        {
+            public object Key;
+            public Func<float, bool> Step;
+        }
+
+        static readonly System.Collections.Generic.List<TaskItem> _tasks = new System.Collections.Generic.List<TaskItem>();
+        static readonly System.Diagnostics.Stopwatch _sw = new System.Diagnostics.Stopwatch();
+        static Timer _timer;
+        static long _lastMs;
+
+        static void EnsureTimer()
+        {
+            if (_timer != null) return;
+            _timer = new Timer { Interval = 15 };
+            _timer.Tick += OnTick;
+        }
+
+        public static void Run(object key, Func<float, bool> step)
+        {
+            if (key == null || step == null) return;
+            EnsureTimer();
+            for (int i = 0; i < _tasks.Count; i++)
+            {
+                if (ReferenceEquals(_tasks[i].Key, key) || _tasks[i].Key.Equals(key))
+                {
+                    _tasks[i].Step = step;
+                    if (!_timer.Enabled)
+                    {
+                        _sw.Restart();
+                        _lastMs = 0;
+                        _timer.Start();
+                    }
+                    return;
+                }
+            }
+            _tasks.Add(new TaskItem { Key = key, Step = step });
+            if (!_timer.Enabled)
+            {
+                _sw.Restart();
+                _lastMs = 0;
+                _timer.Start();
+            }
+        }
+
+        public static void Cancel(object key)
+        {
+            if (key == null) return;
+            for (int i = _tasks.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(_tasks[i].Key, key) || _tasks[i].Key.Equals(key))
+                    _tasks.RemoveAt(i);
+            }
+            if (_tasks.Count == 0 && _timer != null && _timer.Enabled)
+            {
+                _timer.Stop();
+                _sw.Stop();
+            }
+        }
+
+        static void OnTick(object sender, EventArgs e)
+        {
+            if (_tasks.Count == 0)
+            {
+                if (_timer != null) _timer.Stop();
+                _sw.Stop();
+                return;
+            }
+            long now = _sw.ElapsedMilliseconds;
+            float dt = (now - _lastMs) * 0.001f;
+            _lastMs = now;
+            if (dt < 0.004f) dt = 0.004f;
+            if (dt > 0.040f) dt = 0.040f;
+
+            for (int i = _tasks.Count - 1; i >= 0; i--)
+            {
+                bool keep = false;
+                try { keep = _tasks[i].Step(dt); }
+                catch { keep = false; }
+                if (!keep && i < _tasks.Count) _tasks.RemoveAt(i);
+            }
+            if (_tasks.Count == 0 && _timer != null)
+            {
+                _timer.Stop();
+                _sw.Stop();
+            }
+        }
+
+        /// <summary>二阶阻尼弹簧物理步进（带自动静默收敛，返回 true 表示仍在运动）。</summary>
+        public static bool StepSpring(ref float pos, ref float vel, float target, float stiffness, float damping, float dt, float epsPos, float epsVel)
+        {
+            float force = (target - pos) * stiffness - vel * damping;
+            vel += force * dt;
+            pos += vel * dt;
+            if (Math.Abs(target - pos) <= epsPos && Math.Abs(vel) <= epsVel)
+            {
+                pos = target;
+                vel = 0f;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>帧率无关指数阻尼逼近（返回 true 表示仍在运动）。</summary>
+        public static bool StepEase(ref float val, float target, float speed, float dt, float eps)
+        {
+            float alpha = 1f - (float)Math.Exp(-speed * dt);
+            val += (target - val) * alpha;
+            if (Math.Abs(target - val) <= eps)
+            {
+                val = target;
+                return false;
+            }
+            return true;
         }
     }
 }

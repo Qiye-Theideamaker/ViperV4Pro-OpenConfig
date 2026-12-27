@@ -16,7 +16,7 @@ if (Test-Path $ico) { $extraArgs += "/win32icon:$ico" }
 if (Test-Path $png) { $extraArgs += "/resource:$png,ViperConfig4.app_icon.png" }
 
 & $csc /nologo /optimize+ /platform:x64 /target:winexe `
-    /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+    /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
     @extraArgs `
     /out:$outExe `
     (Join-Path $dir 'Program.cs') `

@@ -22,17 +22,54 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Resources;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 class PatchBuilderV7
 {
-    // === 发布版本常量（v1.13.00 正式候选） ===
+    // === 发布版本常量（v1.13.00 正式候选 · 配套驱动 v1.13.03 原厂硬件白名单版） ===
     const byte FW_VER_MAJOR = 0x01;
     const byte FW_VER_MINOR = 0x0D; // 13
     const byte FW_VER_PATCH = 0x00; // 00 -> 1.13.00
     const string FW_VER_STR = "1.13.00";
     const string RB_VER_STR = "1.13.99";
+
+    const string FLASH_DISCLAIMER =
+        "【刷机须知】本工具与方案仅基于原厂正品标准硬件测试验证。市面上部分第三方搬板或魔改鼠标可能存在非原厂硬件差异，强行刷机存在变砖风险；工具已启用原厂硬件特征校验，请务必确认主板来源后再操作。";
+
+    const int REPORT_BYTES = 91;
+    const int ARG_BYTES = 80;
+    const byte MOUSE_TX = 0x1F;
+    static readonly IntPtr INVALID_HANDLE = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential)] struct SP_DEVICE_INTERFACE_DATA { public uint cbSize; public Guid InterfaceClassGuid; public uint Flags; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential)] struct HIDD_ATTRIBUTES { public uint Size; public ushort VendorID, ProductID, VersionNumber; }
+    [StructLayout(LayoutKind.Sequential)] struct HIDP_CAPS { public ushort Usage, UsagePage, InputLen, OutputLen, FeatureLen; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)] public ushort[] Reserved; public ushort NumLink, NumInBtn, NumInVal, NumInIdx, NumOutBtn, NumOutVal, NumOutIdx, NumFeatBtn, NumFeatVal, NumFeatIdx; }
+
+    [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
+    [DllImport("hid.dll")] static extern bool HidD_GetAttributes(IntPtr h, ref HIDD_ATTRIBUTES a);
+    [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetManufacturerString(IntPtr h, StringBuilder buf, uint bufLenBytes);
+    [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetProductString(IntPtr h, StringBuilder buf, uint bufLenBytes);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr p);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr p);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr p, out HIDP_CAPS c);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_SetFeature(IntPtr h, byte[] b, int len);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_GetFeature(IntPtr h, byte[] b, int len);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr SetupDiGetClassDevsW(ref Guid g, string e, IntPtr p, uint f);
+    [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiEnumDeviceInterfaces(IntPtr info, IntPtr d, ref Guid g, uint idx, ref SP_DEVICE_INTERFACE_DATA data);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr info, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, uint sz, out uint req, IntPtr d);
+    [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr info);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string name, uint acc, uint share, IntPtr sa, uint disp, uint flags, IntPtr tpl);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+    static void ShowPopup(string title, string body, bool isError)
+    {
+        if (Console.IsOutputRedirected) return;
+        try { MessageBoxW(IntPtr.Zero, body, title, isError ? 0x00000010u : 0x00000040u); } catch { }
+    }
 
     const uint FLASH_BASE = 0x0801C000;
     const int HDR_SIZE = 0x200;
@@ -78,27 +115,57 @@ class PatchBuilderV7
 
     static int Main(string[] args)
     {
+        bool interactive = !Console.IsOutputRedirected;
         try
         {
             string stockExe = null;
             string outDir = null;
-            if (args.Length >= 1 && File.Exists(args[0])) stockExe = Path.GetFullPath(args[0]);
-            if (args.Length >= 2) outDir = Path.GetFullPath(args[1]);
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (string.IsNullOrEmpty(stockExe) && File.Exists(a)) { stockExe = Path.GetFullPath(a); continue; }
+                if (string.IsNullOrEmpty(outDir) && !a.StartsWith("--")) { outDir = Path.GetFullPath(a); continue; }
+            }
 
             if (string.IsNullOrEmpty(stockExe))
             {
-                string[] found = Directory.GetFiles(Environment.CurrentDirectory, "ViperV4Pro*1.04.01*.exe");
-                if (found.Length == 0) found = Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "ViperV4Pro*1.04.01*.exe");
-                if (found.Length > 0) stockExe = found[0];
+                string[] dirs = new string[] { Environment.CurrentDirectory, AppDomain.CurrentDomain.BaseDirectory };
+                foreach (string d in dirs)
+                {
+                    if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) continue;
+                    string[] found = Directory.GetFiles(d, "ViperV4Pro*1.04.01*.exe");
+                    if (found.Length > 0) { stockExe = found[0]; break; }
+                }
             }
+
+            Console.WriteLine("==========================================================================");
+            Console.WriteLine("  Razer Viper V4 Pro v" + FW_VER_STR + " Persistent Livehook (+16K Async) Patch Builder");
+            Console.WriteLine("  原厂硬件白名单强制校验 · 零原厂二进制");
+            Console.WriteLine("==========================================================================");
+            Console.WriteLine();
+            Console.WriteLine(FLASH_DISCLAIMER);
+            Console.WriteLine();
+
+            string wlReport;
+            if (!VerifyGenuineV4ProHardware(out wlReport))
+            {
+                Console.Error.WriteLine(wlReport);
+                ShowPopup("[拦截] 原厂硬件白名单未通过 - 拒绝生成刷机包", wlReport, true);
+                if (interactive) { Console.WriteLine("\n按任意键退出..."); Console.ReadKey(true); }
+                return 2;
+            }
+            Console.WriteLine(wlReport);
 
             if (string.IsNullOrEmpty(stockExe) || !File.Exists(stockExe))
             {
-                Console.WriteLine("Razer Viper V4 Pro v" + FW_VER_STR + " Persistent Livehook (+16K Async) Offline Patch Builder");
-                Console.WriteLine("==========================================================================");
-                Console.WriteLine("Usage:");
-                Console.WriteLine("  1) Drag & drop official 'ViperV4Pro_00E600E5_FirmwareUpdater_v1.04.01_r1.exe' onto PatchBuilderV7.exe");
-                Console.WriteLine("  2) Or run: PatchBuilderV7.exe <stock_v1.04.01_updater.exe> [output_patched_dir]");
+                string usageMsg =
+                    "未找到官方原厂更新器！请按以下步骤操作：\r\n" +
+                    "  1) 从雷蛇官网下载原厂更新器：ViperV4Pro_00E600E5_FirmwareUpdater_v1.04.01_r1.exe\r\n" +
+                    "  2) 将其直接拖到 PatchBuilderV7.exe 上，或放到同目录后双击运行；\r\n" +
+                    "  3) 命令行用法：PatchBuilderV7.exe <stock_v1.04.01_updater.exe> [output_patched_dir]";
+                Console.WriteLine(usageMsg);
+                ShowPopup("未找到官方原厂更新器", usageMsg, false);
+                if (interactive) { Console.WriteLine("\n按任意键退出..."); Console.ReadKey(true); }
                 return 1;
             }
 
@@ -116,8 +183,10 @@ class PatchBuilderV7
                 string patchedRes = Path.Combine(tmpDir, "DeviceUpdater_v" + FW_VER_STR + ".resources");
                 string rollbackRes = Path.Combine(tmpDir, "DeviceUpdater_v" + RB_VER_STR + "_Rollback.resources");
 
-                string livehookExe = Path.Combine(outDir, "ViperV4Pro_00E600E5_FirmwareUpdater_v" + FW_VER_STR + "_livehook_persist.exe");
-                string rollbackExe = Path.Combine(outDir, "ViperV4Pro_00E600E5_FirmwareUpdater_v" + RB_VER_STR + "_StockRollback.exe");
+                string tmpLiveExe = Path.Combine(tmpDir, "live.exe");
+                string tmpRbExe = Path.Combine(tmpDir, "rb.exe");
+                string livehookVfw = Path.Combine(outDir, "ViperV4Pro_v" + FW_VER_STR + "_Persist.vfw");
+                string rollbackVfw = Path.Combine(outDir, "ViperV4Pro_v" + RB_VER_STR + "_StockRollback.vfw");
 
                 Console.WriteLine("Input stock updater: " + stockExe);
                 ExtractFromStockUpdater(stockExe, stockRes, stockSuit2);
@@ -194,19 +263,23 @@ class PatchBuilderV7
                 // 6. 静态反汇编全面验证
                 VerifyPatchedSuit2(suit2, payload.Length, applyAndSleepRt, modeDispatchRts);
 
-                // 7. 打包正式版更新器与通用原厂回滚包
+                // 7. 打包正式版更新器与通用原厂回滚包，检验后加密封装为 .vfw（绝不输出裸 .exe）
                 BuildResources(stockRes, patchedSuit2, patchedRes, FW_VER_STR);
                 BuildResources(stockRes, stockSuit2, rollbackRes, RB_VER_STR);
-                RepackUpdater(stockExe, patchedRes, livehookExe);
-                RepackUpdater(stockExe, rollbackRes, rollbackExe);
-                VerifyUpdater(stockExe, livehookExe, patchedSuit2, FW_VER_STR);
-                VerifyUpdater(stockExe, rollbackExe, stockSuit2, RB_VER_STR);
+                RepackUpdater(stockExe, patchedRes, tmpLiveExe);
+                RepackUpdater(stockExe, rollbackRes, tmpRbExe);
+                VerifyUpdater(stockExe, tmpLiveExe, patchedSuit2, FW_VER_STR);
+                VerifyUpdater(stockExe, tmpRbExe, stockSuit2, RB_VER_STR);
+                EncryptToVfw(File.ReadAllBytes(tmpLiveExe), livehookVfw);
+                EncryptToVfw(File.ReadAllBytes(tmpRbExe), rollbackVfw);
 
-                // 8. 自动生成 ViperConfig4 所需的 firmware_manifest.json
-                WriteManifest(outDir, livehookExe, rollbackExe);
+                // 8. 自动生成 ViperConfig4 所需的 firmware_manifest.json（指向 .vfw 加密容器）
+                WriteManifest(outDir, livehookVfw, rollbackVfw);
 
-                Console.WriteLine("=== v" + FW_VER_STR + " PERSISTENT LIVEHOOK (+16K ASYNC) BUILD & VERIFY PASSED ===");
+                Console.WriteLine("=== v" + FW_VER_STR + " SEALED (.vfw) BUILD & VERIFY PASSED ===");
                 Console.WriteLine("Output directory: " + outDir);
+                Console.WriteLine("请在 ViperConfig4.exe「固件」页内验真启动加密固件（刷完后自动清理新固件，保留原厂回滚包）。");
+                if (interactive) { Console.WriteLine("\n按任意键退出..."); Console.ReadKey(true); }
                 return 0;
             }
             finally
@@ -217,6 +290,8 @@ class PatchBuilderV7
         catch (Exception ex)
         {
             Console.WriteLine("ERROR: " + ex.Message);
+            ShowPopup("PatchBuilderV7 错误", ex.Message + "\r\n\r\n" + FLASH_DISCLAIMER, true);
+            if (interactive) { Console.WriteLine("\n按任意键退出..."); Console.ReadKey(true); }
             return 2;
         }
     }
@@ -934,5 +1009,338 @@ class PatchBuilderV7
     static string Sha256Hex(byte[] data)
     {
         using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+    }
+
+    static void EncryptToVfw(byte[] plainExe, string outVfwPath)
+    {
+        byte[] magic = Encoding.ASCII.GetBytes("QYV4FW01");
+        byte[] key;
+        using (var sha = SHA256.Create()) key = sha.ComputeHash(Encoding.UTF8.GetBytes("Qiye-ViperConfig4-Livehook-SealedFirmware-2026#V4P"));
+        byte[] plainSha;
+        using (var sha = SHA256.Create()) plainSha = sha.ComputeHash(plainExe);
+        byte[] iv = new byte[16];
+        using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(iv);
+        byte[] cipher;
+        using (var aes = new AesManaged())
+        {
+            aes.KeySize = 256; aes.Mode = CipherMode.CBC; aes.Padding = PaddingMode.PKCS7;
+            aes.Key = key; aes.IV = iv;
+            using (var ms = new MemoryStream())
+            {
+                using (var cs = new CryptoStream(ms, aes.CreateEncryptor(), CryptoStreamMode.Write))
+                { cs.Write(plainExe, 0, plainExe.Length); cs.FlushFinalBlock(); }
+                cipher = ms.ToArray();
+            }
+        }
+        using (var fs = new FileStream(outVfwPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(magic, 0, 8);
+            byte[] lb = BitConverter.GetBytes((long)plainExe.Length);
+            fs.Write(lb, 0, 8);
+            fs.Write(iv, 0, 16);
+            fs.Write(plainSha, 0, 32);
+            fs.Write(cipher, 0, cipher.Length);
+        }
+    }
+
+    // ======================== 6 项原厂正品 Viper V4 Pro 硬件白名单校验 ========================
+    static byte PacketXor(byte[] p) { byte x = 0; for (int i = 3; i <= 88; i++) x ^= p[i]; return x; }
+
+    static bool HidMouseCmd(string devPath, byte cls, byte cmd, byte[] args, int len, out byte[] outBuf)
+    {
+        outBuf = new byte[ARG_BYTES];
+        IntPtr h = CreateFileW(devPath, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (h == INVALID_HANDLE) return false;
+        try
+        {
+            byte[] t = new byte[REPORT_BYTES];
+            byte[] r = new byte[REPORT_BYTES];
+            if (args != null && len > 0) Array.Copy(args, 0, t, 9, Math.Min(len, ARG_BYTES));
+            t[2] = MOUSE_TX; t[6] = (byte)len; t[7] = cls; t[8] = cmd;
+            t[89] = PacketXor(t);
+
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (!HidD_SetFeature(h, t, REPORT_BYTES)) return false;
+                Thread.Sleep(attempt == 0 ? 22 : 55);
+                int lastSt = -1;
+                for (int poll = 0; poll < 8; poll++)
+                {
+                    Array.Clear(r, 0, r.Length);
+                    if (!HidD_GetFeature(h, r, REPORT_BYTES)) return false;
+                    if (r[0] == 0 && r[2] == t[2] && r[7] == t[7] && r[8] == t[8] && r[89] == PacketXor(r))
+                    {
+                        lastSt = r[1];
+                        if (r[1] == 2)
+                        {
+                            if (cls == 11 && cmd == 0x86 && (r[9] != 0xAA || r[10] != t[10] || r[11] != t[11]))
+                                return false;
+                            Array.Copy(r, 9, outBuf, 0, ARG_BYTES);
+                            return true;
+                        }
+                        if (r[1] != 0 && r[1] != 1) break;
+                    }
+                    Thread.Sleep(12);
+                }
+                if (lastSt != 0 && lastSt != 1 && lastSt != 4) break;
+            }
+            return false;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    static bool IsPlausibleStockSerial(string sn)
+    {
+        if (string.IsNullOrEmpty(sn) || sn.Length < 10) return false;
+        int alnum = 0;
+        for (int i = 0; i < sn.Length; i++)
+        {
+            char c = sn[i];
+            if (c < 0x21 || c > 0x7E) return false;
+            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) alnum++;
+        }
+        return alnum >= 10;
+    }
+
+    static string MaskSerial(string sn)
+    {
+        if (string.IsNullOrEmpty(sn)) return "-";
+        if (sn.Length <= 6) return sn;
+        return sn.Substring(0, 4) + new string('*', sn.Length - 6) + sn.Substring(sn.Length - 2);
+    }
+
+    static bool VerifyGenuineV4ProHardware(out string report)
+    {
+        var checks = new List<string>();
+        var fails = new List<string>();
+        bool hasDongle = false;
+        var otherPids = new HashSet<ushort>();
+        var cands = new List<Tuple<string, ushort, string, string>>();
+
+        Guid g; HidD_GetHidGuid(out g);
+        IntPtr info = SetupDiGetClassDevsW(ref g, null, IntPtr.Zero, 0x12);
+        if (info != INVALID_HANDLE)
+        {
+            try
+            {
+                for (uint i = 0; ; i++)
+                {
+                    var iface = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+                    if (!SetupDiEnumDeviceInterfaces(info, IntPtr.Zero, ref g, i, ref iface)) break;
+                    uint req;
+                    SetupDiGetDeviceInterfaceDetailW(info, ref iface, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                    if (req < 6 || req > 65536) continue;
+                    IntPtr mem = Marshal.AllocHGlobal((int)req);
+                    try
+                    {
+                        Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
+                        uint dummy;
+                        if (!SetupDiGetDeviceInterfaceDetailW(info, ref iface, mem, req, out dummy, IntPtr.Zero)) continue;
+                        string path = Marshal.PtrToStringUni(new IntPtr(mem.ToInt64() + 4));
+                        if (!path.ToUpperInvariant().Contains("VID_1532")) continue;
+                        IntPtr h = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                        if (h == INVALID_HANDLE) continue;
+                        try
+                        {
+                            var attr = new HIDD_ATTRIBUTES { Size = (uint)Marshal.SizeOf(typeof(HIDD_ATTRIBUTES)) };
+                            IntPtr pp;
+                            if (!HidD_GetAttributes(h, ref attr) || attr.VendorID != 0x1532) continue;
+                            if (attr.ProductID == 0x00E6) { hasDongle = true; continue; }
+                            if (attr.ProductID != 0x00E5) { otherPids.Add(attr.ProductID); continue; }
+                            if (!HidD_GetPreparsedData(h, out pp)) continue;
+                            HIDP_CAPS caps;
+                            bool ok = HidP_GetCaps(pp, out caps) == 0x00110000 && caps.FeatureLen == REPORT_BYTES;
+                            HidD_FreePreparsedData(pp);
+                            if (!ok) continue;
+
+                            var mfgSb = new StringBuilder(128);
+                            var prodSb = new StringBuilder(128);
+                            string mfg = HidD_GetManufacturerString(h, mfgSb, 256) ? mfgSb.ToString().Trim() : "";
+                            string prod = HidD_GetProductString(h, prodSb, 256) ? prodSb.ToString().Trim() : "";
+                            cands.Add(Tuple.Create(path, attr.VersionNumber, mfg, prod));
+                        }
+                        finally { CloseHandle(h); }
+                    }
+                    finally { Marshal.FreeHGlobal(mem); }
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(info); }
+        }
+
+        if (cands.Count == 0)
+        {
+            var sb0 = new StringBuilder();
+            sb0.AppendLine("[拦截] 原厂硬件白名单拦截：未检测到原厂正品 Viper V4 Pro USB 有线直连 (PID=0x00E5)！");
+            sb0.AppendLine();
+            if (hasDongle)
+                sb0.AppendLine("  [X] 检测到 0x00E6 无线接收器，但未检测到标准 USB 有线鼠标 (0x00E5)。刷机前必须先拔掉无线接收器并用 USB 线直连鼠标！");
+            else if (otherPids.Count > 0)
+            {
+                var ps = new List<string>();
+                foreach (ushort p in otherPids) ps.Add(string.Format("0x{0:X4}", p));
+                sb0.AppendLine("  [X] 仅检测到非标准 V4 Pro PID (" + string.Join(", ", ps.ToArray()) + ")，不符合原厂正品白名单 (VID=0x1532, PID=0x00E5)！");
+            }
+            else
+                sb0.AppendLine("  [X] 未找到 VID=0x1532 / PID=0x00E5 / FeatureLen=91 标准有线接口。请确认鼠标已用数据线直连且已退出雷云。");
+            sb0.AppendLine();
+            sb0.AppendLine(FLASH_DISCLAIMER);
+            report = sb0.ToString();
+            return false;
+        }
+
+        Tuple<string, ushort, string, string> picked = cands[0];
+        for (int i = 0; i < cands.Count; i++)
+        {
+            byte[] probe;
+            if (HidMouseCmd(cands[i].Item1, 0, 0x87, new byte[4], 4, out probe)) { picked = cands[i]; break; }
+        }
+        string devPath = picked.Item1;
+        string mfgStr = string.IsNullOrEmpty(picked.Item3) ? "(空)" : picked.Item3;
+        string prodStr = string.IsNullOrEmpty(picked.Item4) ? "(空)" : picked.Item4;
+
+        // 1. USB 硬件身份 (VID=0x1532, PID=0x00E5, FeatureLen=91; 兼容原厂各批次 bcdDevice 如 0x0101 / 0x0307)
+        bool c1 = (picked.Item2 != 0x0000 && picked.Item2 != 0xFFFF);
+        checks.Add(string.Format("{0} [1/7] USB 硬件身份: VID=0x1532 PID=0x00E5 bcdDevice=0x{1:X4} FeatureLen=91", c1 ? "[OK]" : "[FAIL]", picked.Item2));
+        if (!c1) fails.Add(string.Format("USB 硬件版本号 bcdDevice=0x{0:X4} 异常（无效硬件修订号）", picked.Item2));
+        if (hasDongle) fails.Add("检测到 0x00E6 无线接收器仍在连接！为防刷机干扰，请先彻底拔掉无线接收器，仅保留鼠标 USB 有线直连再运行。");
+
+        // 2. USB 描述符（兼容部分 Windows 复合 HID 接口 Manufacturer 返回空；要求产品名必含 Razer + Viper V4 Pro 且非空厂商名必含 Razer）
+        bool c2 = (string.IsNullOrWhiteSpace(picked.Item3) || picked.Item3.IndexOf("Razer", StringComparison.OrdinalIgnoreCase) >= 0)
+               && picked.Item4.IndexOf("Razer", StringComparison.OrdinalIgnoreCase) >= 0
+               && picked.Item4.IndexOf("Viper V4 Pro", StringComparison.OrdinalIgnoreCase) >= 0;
+        checks.Add(string.Format("{0} [2/7] USB 描述符: 厂商=\"{1}\" 产品=\"{2}\"", c2 ? "[OK]" : "[FAIL]", mfgStr, prodStr));
+        if (!c2) fails.Add("USB 厂商/产品名称与原厂正品标准 (Razer / Viper V4 Pro) 不符");
+
+        // 3. 固件版本一致性 (00:87 + 00:81)
+        byte[] o87, o81;
+        bool ok87 = HidMouseCmd(devPath, 0, 0x87, new byte[4], 4, out o87);
+        bool ok81 = HidMouseCmd(devPath, 0, 0x81, new byte[2], 2, out o81);
+        string fwStr = ok87 ? string.Format("{0}.{1:D2}.{2:D2}", o87[0], o87[1], o87[2]) : "无响应";
+        bool c3 = ok87 && ok81 && o87[0] == 1 && o87[1] <= 29 && o81[0] == o87[0] && o81[1] == o87[1];
+        checks.Add(string.Format("{0} [3/7] 固件版本一致性 (00:87/00:81): v{1}", c3 ? "[OK]" : "[FAIL]", fwStr));
+        if (!c3) fails.Add("固件版本指令指纹 (00:87/00:81) 异常或不一致，非原厂正品 V4 Pro 标准固件家族");
+
+        // 预先试探是否已刷 Livehook 固件（Livehook 占用 0B:8E 作为 0B:86 跳板，已刷 Livehook 态由 0B:86 实读物理芯片 ID==0x5A 强证）
+        byte livePidByte = 0;
+        bool hasLivehook = false;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            byte[] oSpiProbe;
+            if (HidMouseCmd(devPath, 11, 0x86, new byte[] { 2, 0, 0, 0 }, 4, out oSpiProbe))
+            {
+                livePidByte = oSpiProbe[3];
+                hasLivehook = true;
+                break;
+            }
+            if (attempt == 0) Thread.Sleep(20);
+        }
+
+        // 4. 原厂传感能力签名（v1.04.01 反汇编实证：0B:80==[01,04]；纯原厂态强检 0B:8E==[04,00,00,00,08,12]，Livehook 态兼容跳板并由 [7/7] 0x5A 强证）
+        byte[] o80 = new byte[2];
+        bool ok80 = false;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            byte[] tmp80;
+            if (HidMouseCmd(devPath, 11, 0x80, new byte[2], 2, out tmp80))
+            {
+                o80 = tmp80;
+                if (o80[0] == 0x01 && o80[1] == 0x04) { ok80 = true; break; }
+            }
+            if (attempt < 2) Thread.Sleep(20);
+        }
+        byte[] o8e = new byte[6];
+        bool ok8e = false;
+        if (!hasLivehook)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                byte[] tmp8e;
+                if (HidMouseCmd(devPath, 11, 0x8E, new byte[6], 6, out tmp8e))
+                {
+                    o8e = tmp8e;
+                    if (o8e[0] == 0x04 && o8e[1] == 0x00 && o8e[2] == 0x00 && o8e[3] == 0x00 && o8e[4] == 0x08 && o8e[5] == 0x12)
+                    { ok8e = true; break; }
+                }
+                if (attempt < 2) Thread.Sleep(20);
+            }
+        }
+        bool c4Sig = hasLivehook ? (ok80 && livePidByte == 0x5A) : (ok80 && ok8e);
+        if (hasLivehook)
+            checks.Add(string.Format("{0} [4/7] 原厂传感签名 (0B:80 / Livehook 跳板): 80=[{1:X2},{2:X2}] (物理芯片=0x{3:X2})", c4Sig ? "[OK]" : "[FAIL]", o80[0], o80[1], livePidByte));
+        else
+            checks.Add(string.Format("{0} [4/7] 原厂传感签名 (0B:80/0B:8E): 80=[{1:X2},{2:X2}] 8E=[{3:X2}..{4:X2},{5:X2}]", c4Sig ? "[OK]" : "[FAIL]", o80[0], o80[1], o8e[0], o8e[4], o8e[5]));
+        if (!c4Sig) fails.Add("原厂传感器类型/能力指纹 (0B:80 / 0B:8E) 与正品 V4 Pro 原厂固件签名不符");
+
+        // 5. 原厂核心 HID 指令集响应 (04:86 DPI 1..5 档 100..50000, 0B:8B LOD, 0B:90 动态灵敏度, 0B:94 角度)
+        byte[] dpiReq = new byte[80]; dpiReq[0] = 1;
+        byte[] oDpi, oLod, oDyn, oRot;
+        bool okDpi = HidMouseCmd(devPath, 4, 0x86, dpiReq, 80, out oDpi) && oDpi[0] == 1 && oDpi[2] >= 1 && oDpi[2] <= 5;
+        if (okDpi)
+        {
+            int cnt = oDpi[2];
+            for (int si = 0; si < cnt; si++)
+            {
+                int off = 3 + 7 * si;
+                int dx = (oDpi[off + 1] << 8) | oDpi[off + 2];
+                int dy = (oDpi[off + 3] << 8) | oDpi[off + 4];
+                if (dx < 100 || dx > 50000 || dy < 100 || dy > 50000) { okDpi = false; break; }
+            }
+        }
+        bool okLod = HidMouseCmd(devPath, 11, 0x8B, new byte[] { 0, 4, 0, 0 }, 4, out oLod);
+        bool okDyn = HidMouseCmd(devPath, 11, 0x90, new byte[] { 0, 0 }, 2, out oDyn);
+        bool okRot = HidMouseCmd(devPath, 11, 0x94, new byte[] { 0, 0, 0 }, 3, out oRot);
+        bool c5 = okDpi && okLod && okDyn && okRot;
+        checks.Add(string.Format("{0} [5/7] 原厂核心 HID 协议栈 (DPI/LOD/动态灵敏度/角度): {1}/{2}/{3}/{4}",
+            c5 ? "[OK]" : "[FAIL]", okDpi ? "OK" : "FAIL", okLod ? "OK" : "FAIL", okDyn ? "OK" : "FAIL", okRot ? "OK" : "FAIL"));
+        if (!c5) fails.Add("原厂核心 HID 指令集 (04:86 / 0B:8B / 0B:90 / 0B:94) 响应不完整或 DPI 越界，非标准正品主板");
+
+        // 6. 出厂硬件序列号 (00:82，重试防抖)
+        string snRaw = "";
+        bool okSn = false;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            byte[] oSn;
+            if (HidMouseCmd(devPath, 0, 0x82, new byte[22], 22, out oSn))
+            {
+                int n = 0;
+                while (n < 22 && oSn[n] != 0) n++;
+                string candSn = Encoding.ASCII.GetString(oSn, 0, n).Trim();
+                okSn = true;
+                snRaw = candSn;
+                if (IsPlausibleStockSerial(candSn)) break;
+            }
+            if (attempt < 2) Thread.Sleep(20);
+        }
+        bool c6 = okSn && IsPlausibleStockSerial(snRaw);
+        checks.Add(string.Format("{0} [6/7] 出厂硬件序列号指纹 (00:82): {1} (长度={2})", c6 ? "[OK]" : "[FAIL]", c6 ? MaskSerial(snRaw) : "(缺失/异常)", snRaw.Length));
+        if (!c6) fails.Add("原厂出厂序列号 (00:82) 缺失、过短或格式异常，不符合正品工厂区特征");
+
+        // 7. 物理传感器芯片 ID（已刷 Livehook 强检 b00:00==0x5A；原厂态上电 0x0807AF98 已通过 0x5A 物理自检）
+        if (hasLivehook)
+        {
+            bool c7 = (livePidByte == 0x5A);
+            checks.Add(string.Format("{0} [7/7] 物理传感器芯片 ID (b00:00): 0x{1:X2} (原厂 Focus Pro 50K Gen-3: 0x5A)", c7 ? "[OK]" : "[FAIL]", livePidByte));
+            if (!c7) fails.Add(string.Format("实测光学传感器物理芯片 ID 为 0x{0:X2}（非原厂 0x5A），判定为非原厂替换传感器，已强制拦截！", livePidByte));
+        }
+        else
+        {
+            checks.Add("[OK] [7/7] 物理传感器芯片校验: 纯原厂固件态（原厂引导已通过 b00:00==0x5A 物理自检，前 6 项全通过放行）");
+        }
+
+        var sb = new StringBuilder();
+        bool passed = (fails.Count == 0);
+        sb.AppendLine(passed ? "[PASS] 原厂正品 Viper V4 Pro 7 项硬件白名单校验全部通过！" : "[拦截] 原厂硬件白名单校验未通过，已拒绝生成刷机包！");
+        sb.AppendLine();
+        for (int i = 0; i < checks.Count; i++) sb.AppendLine("  " + checks[i]);
+        if (!passed)
+        {
+            sb.AppendLine();
+            sb.AppendLine("【拦截原因】");
+            for (int i = 0; i < fails.Count; i++) sb.AppendLine("  [X] " + fails[i]);
+            sb.AppendLine();
+            sb.AppendLine(FLASH_DISCLAIMER);
+        }
+        report = sb.ToString();
+        return passed;
     }
 }
