@@ -1232,9 +1232,9 @@ namespace ViperConfig4
             };
             string[] pBadges = { L("默认", "Stock"), L("推荐", "Best"), L("进阶", "Crisp"), L("极限", "Raw") };
             string[] pSubs = {
-                L("死区 40 + 平滑 32 (开静置降档)\n官方出厂柔稳阻尼 · 基准对比", "DZ 40 + Smooth 32 (Downshift ON)\nFactory soft feel · Baseline"),
-                L("死区 32 + 平滑 2 (关静置降档)\nV3P 干脆落地 · 稳准跟手首选", "DZ 32 + Smooth 2 (Downshift OFF)\nV3P crisp landing · Balanced aim"),
-                L("死区 0 + 平滑 2 (关静置降档)\n零起手门槛 · 极微抬放防抖", "DZ 0 + Smooth 2 (Downshift OFF)\nInstant start · Micro landing guard"),
+                L("死区 40 + 平滑 32 (原厂默认)\n官方出厂柔稳阻尼 · 基准对比", "DZ 40 + Smooth 32 (Factory Stock)\nFactory soft feel · Baseline"),
+                L("死区 32 + 平滑 2 (关 CPI 降档)\nV3P 干脆落地 · 稳准跟手首选", "DZ 32 + Smooth 2 (Downshift OFF)\nV3P crisp landing · Balanced aim"),
+                L("死区 0 + 平滑 2 (关 CPI 降档)\n零起手门槛 · 极微抬放防抖", "DZ 0 + Smooth 2 (Downshift OFF)\nInstant start · Micro landing guard"),
                 L("死区 0 + 平滑 0 (阻尼全关)\n100% 原始传感器裸感", "DZ 0 + Smooth 0 (All filters OFF)\n100% raw sensor output")
             };
             Color[] pCols = {
@@ -1484,7 +1484,7 @@ namespace ViperConfig4
                 int ldCur = _sldLanding != null ? _sldLanding.Value : -1;
                 bool dsCur = _chkDownshift != null && _chkDownshift.Checked;
                 int match = -1;
-                if (dzCur == 40 && ldCur == 32 && dsCur) match = 0;
+                if (dzCur == 40 && ldCur == 32 && !dsCur) match = 0;
                 else if (dzCur == 32 && ldCur == 2 && !dsCur) match = 1;
                 else if (dzCur == 0 && ldCur == 2 && !dsCur) match = 2;
                 else if (dzCur == 0 && ldCur == 0 && !dsCur) match = 3;
@@ -1523,7 +1523,7 @@ namespace ViperConfig4
             // 3 个通俗开关复选框
             _chkDisableRest = new CheckBox { Text = L("禁止传感器休眠（零唤醒延迟）", "Disable Rest (Zero Wake Lag)"), Location = new Point(16, 238), AutoSize = true, ForeColor = UiTheme.Text };
             _chkAngleSnap   = new CheckBox { Text = L("直线修正（拉直抖动 · FPS 建议关）", "Angle Snapping (Keep OFF)"), Location = new Point(316, 238), AutoSize = true, ForeColor = UiTheme.Text };
-            _chkDownshift   = new CheckBox { Text = L("静置降档（关掉起步更干脆）", "Idle Downshift (OFF = Crisper)"), Location = new Point(648, 238), AutoSize = true, ForeColor = UiTheme.Text };
+            _chkDownshift   = new CheckBox { Text = L("低速 CPI 降档（原厂默认关 · 关掉更干脆）", "Low-Speed CPI Downshift (Stock OFF · Keep OFF)"), Location = new Point(648, 238), AutoSize = true, ForeColor = UiTheme.Text };
             _chkDownshift.CheckedChanged += (s, e) => syncComboHighlightFromSliders();
 
             cAdv.Controls.AddRange(new Control[] {

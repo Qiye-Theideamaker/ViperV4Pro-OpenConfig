@@ -393,7 +393,7 @@ namespace ViperConfig4
                     throw new Exception("1.09.90 must block 4K Frame Sync OFF");
                 if (ViperTransport.CanEnable16KAsync(8000, true, true, "1.09.00", zh, out rej))
                     throw new Exception("Legacy 1.09.00 must block 16K Async");
-                if (ErrorReporter.APP_VERSION != "v1.13.03" || ErrorReporter.APP_VERSION.ToUpperInvariant().Contains("EXP") || ErrorReporter.APP_VERSION.ToLowerInvariant().Contains("test"))
+                if (ErrorReporter.APP_VERSION != "v1.13.04" || ErrorReporter.APP_VERSION.ToUpperInvariant().Contains("EXP") || ErrorReporter.APP_VERSION.ToLowerInvariant().Contains("test"))
                     throw new Exception("Unexpected APP_VERSION: " + ErrorReporter.APP_VERSION);
 
                 // 6d-1. 测试 V4P 接收器 3 路独立 LED 线序映射（逻辑 1-2-3 ↔ 线序 2-1-3）
@@ -437,12 +437,12 @@ namespace ViperConfig4
                 if (ViperTransport.CanDisableFrameSync(4000, true, true, true, "1.09.00", zh, out rej))
                     throw new Exception("Legacy 1.09.00 must block low polling + 16K Frame Sync OFF");
 
-                // 升级安全迁移判定（放行合法独立刷新率组合 4K/8K/16K，继续拦截版本变更与非法倒挂/冲突残留）
+                // 升级安全迁移判定（放行从 v1.09 升级到 v1.13 的所有合法配置，只拦截真实非法/倒挂/冲突残留）
                 var migSnap = new DeviceSnapshot { Connected = true, HookActive = true, FirmwareVersion = "1.13.00", PollingRateHz = 4000 };
                 migSnap.Sensor = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x1D, PersistDeadzone = 0x00, PersistLandA = 0x02, PersistLandB = 0x02, PersistFpsOverride = 3 }; // 4K 下 fpsOverride=3 与 oc16k 冲突
                 var migVer = ViperTransport.PlanFirmwareMigration("1.12.02", "1.13.00", migSnap, zh);
                 if (!migVer.NeedCleanAndRewrite || migVer.Deadzone != 0x00)
-                    throw new Exception("Version change 1.12.02->1.13.00 must trigger migration clean & rewrite");
+                    throw new Exception("Version change with conflicting slot must trigger migration clean & rewrite");
                 var migHaz = ViperTransport.PlanFirmwareMigration("", "1.13.00", migSnap, zh);
                 if (!migHaz.NeedCleanAndRewrite)
                     throw new Exception("Conflicting fpsOverride=3 + oc16k hazard must trigger migration clean");
@@ -450,9 +450,13 @@ namespace ViperConfig4
                 badInvertedSnap.Sensor = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x05, PersistFpsOverride = 2 };
                 if (!ViperTransport.PlanFirmwareMigration("", "1.13.00", badInvertedSnap, zh).NeedCleanAndRewrite)
                     throw new Exception("Inverted 8K polling + fpsOverride=2 must trigger hazard clean");
+                var legalV109UpgradeSnap = new DeviceSnapshot { Connected = true, HookActive = true, FirmwareVersion = "1.13.00", PollingRateHz = 8000 };
+                legalV109UpgradeSnap.Sensor = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x11, PersistDeadzone = 0x00, PersistLandA = 0x02, PersistLandB = 0x02, PersistFpsOverride = 0 };
+                if (ViperTransport.PlanFirmwareMigration("1.09.00", "1.13.00", legalV109UpgradeSnap, zh).NeedCleanAndRewrite)
+                    throw new Exception("Legal v1.09->v1.13 8K Async slot must be preserved (not wiped)");
                 var legal1k8kSnap = new DeviceSnapshot { Connected = true, HookActive = true, FirmwareVersion = "1.13.00", PollingRateHz = 1000 };
                 legal1k8kSnap.Sensor = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x15, PersistFpsOverride = 3 };
-                if (ViperTransport.PlanFirmwareMigration("", "1.13.00", legal1k8kSnap, zh).NeedCleanAndRewrite)
+                if (ViperTransport.PlanFirmwareMigration("1.09.00", "1.13.00", legal1k8kSnap, zh).NeedCleanAndRewrite)
                     throw new Exception("Legal 1K + 8K (fpsOverride=3, oc16k=0) must pass migration check");
                 var legal2k4kSnap = new DeviceSnapshot { Connected = true, HookActive = true, FirmwareVersion = "1.13.00", PollingRateHz = 2000 };
                 legal2k4kSnap.Sensor = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x15, PersistFpsOverride = 2 };
@@ -468,6 +472,35 @@ namespace ViperConfig4
                 cleanSnap.Sensor = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x18, PersistFpsOverride = 0 };
                 if (ViperTransport.PlanFirmwareMigration("1.13.00", "1.13.00", cleanSnap, zh).NeedCleanAndRewrite)
                     throw new Exception("Same version clean slot must not trigger migration");
+
+                // BuildExpectedLiveLockRegs 实时生效目标态断言
+                var exp16Async = ViperTransport.BuildExpectedLiveLockRegs(4000, 16000, false, true);
+                if (!exp16Async.Is16KAsync()) throw new Exception("Expected 4K+16K Async must be 00 10 00 64 01");
+                var exp16Lock = ViperTransport.BuildExpectedLiveLockRegs(8000, 16000, true, false);
+                if (!exp16Lock.Is16KLock()) throw new Exception("Expected Wired 8K+16K Lock must be 41 10 80 64 02");
+                var exp4kAsync = ViperTransport.BuildExpectedLiveLockRegs(4000, 4000, false, true);
+                if (!exp4kAsync.Is4KAsync()) throw new Exception("Expected 4K+4K Async must be 00 12 00 32 01");
+                var expWired1k = ViperTransport.BuildExpectedLiveLockRegs(1000, 1000, true, false);
+                if (!expWired1k.IsStandard8KLock()) throw new Exception("Expected Wired 1K must map to Mode A 8K Lock");
+
+                // b05:44[6] 低速 CPI 降档极性断言（1=关闭降档/原厂默认 0x44，0=开启降档/0x04）
+                var tDsStock = new SensorTelemetry { Valid = true, Reg5_44 = 0x44, Reg6_6B = 0x28, Reg12_4D = 0x02, Reg24_54 = 0x20 };
+                if (tDsStock.CpiDownshift || tDsStock.ActiveQuickPresetIndex() != 0)
+                    throw new Exception("b05:44=0x44 (bit6=1) must mean CpiDownshift=false (OFF) and match preset 0");
+                var tDsRawOff = new SensorTelemetry { Valid = true, Reg5_44 = 0x44, Reg6_6B = 0x00, Reg12_4D = 0x00, Reg24_54 = 0x00 };
+                if (tDsRawOff.CpiDownshift || tDsRawOff.ActiveQuickPresetIndex() != 3)
+                    throw new Exception("Preset 3 (raw) must require b05:44=0x44 (bit6=1, Downshift OFF)");
+                var tDsOn = new SensorTelemetry { Valid = true, Reg5_44 = 0x04, Reg6_6B = 0x00, Reg12_4D = 0x00, Reg24_54 = 0x00 };
+                if (!tDsOn.CpiDownshift || tDsOn.ActiveQuickPresetIndex() != -1)
+                    throw new Exception("b05:44=0x04 (bit6=0) must mean CpiDownshift=true (ON) and not match raw preset");
+                var tDsPersistOff = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x05 };
+                ViperTransport.PopulateTelemetryFromPersist(tDsPersistOff, 8000, "1.13.00", false);
+                if (tDsPersistOff.Reg5_44 != 0x44 || tDsPersistOff.CpiDownshift)
+                    throw new Exception("PersistFlags bit2=1 must derive Reg5_44=0x44 (Downshift OFF)");
+                var tDsPersistOn = new SensorTelemetry { Valid = true, PersistSupported = true, PersistActive = true, PersistFlags = 0x01 };
+                ViperTransport.PopulateTelemetryFromPersist(tDsPersistOn, 8000, "1.13.00", false);
+                if (tDsPersistOn.Reg5_44 != 0x04 || !tDsPersistOn.CpiDownshift)
+                    throw new Exception("PersistFlags bit2=0 must derive Reg5_44=0x04 (Downshift ON)");
 
                 // 键盘可聚焦自救断言
                 using (var tglTest = new ToggleSwitch())

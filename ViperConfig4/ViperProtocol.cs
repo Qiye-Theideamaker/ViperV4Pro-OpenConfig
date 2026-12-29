@@ -62,7 +62,7 @@ namespace ViperConfig4
         public bool RewriteToStockEmpty;
         public bool DisableRest = true;
         public bool AngleSnapping;
-        public bool CpiDownshift = true;
+        public bool CpiDownshift = false;
         public byte Deadzone = 0x28;
         public byte LandA = 0x02;
         public byte LandB = 0x20;
@@ -132,7 +132,7 @@ namespace ViperConfig4
         public byte Reg0_10;        // b0:10 (分频遥测 B)
         public byte Reg0_40;        // b0:40 (bit7=DisableRest, bit1:0=perf)
         public byte Reg0_56;        // b0:56 (Angle Snapping: 00/0D)
-        public byte Reg5_44;        // b5:44 (bit6=CPI Downshift)
+        public byte Reg5_44;        // b5:44 (bit6=1 关闭 CPI 降档/原厂默认 0x44, bit6=0 开启 CPI 降档/0x04)
         public byte Reg6_53;        // b6:53 (内部帧周期控制: 默认02, 异步01)
         public byte Reg6_57;        // b6:57 (8K=0x64, 4K=0x32, 2K/1K=0x19, 1K-E=0x0D)
         public byte Reg6_6B;        // b6:6B (mask 0x3F=Rest Deadzone)
@@ -166,7 +166,8 @@ namespace ViperConfig4
 
         public bool DisableRest { get { return (Reg0_40 & 0x80) != 0; } }
         public int AngleSnapping { get { return Reg0_56 == 0x00 ? 0 : (Reg0_56 == 0x0D ? 1 : -1); } }
-        public bool CpiDownshift { get { return (Reg5_44 & 0x40) != 0; } }
+        // b05:44[6]: 1=关闭 CPI 降档（雷蛇原厂默认 0x44），0=开启 CPI 降档（0x04）
+        public bool CpiDownshift { get { return (Reg5_44 & 0x40) == 0; } }
         public int DeadzoneRaw { get { return Reg6_6B & 0x3F; } }
         public bool FrameSyncEnabled { get { return !(Reg24_40 == 0x00 && Reg24_46 == 0x00); } }
         public bool Is16KActive { get { return Reg24_41 == 0x10 && Reg24_46 == 0x80 && Reg24_40 == 0x41; } }
@@ -220,8 +221,8 @@ namespace ViperConfig4
         public int ActiveQuickPresetIndex()
         {
             if (!Valid) return -1;
-            // 纯死区 + 落地平滑 + 静置降档组合匹配（与 USB 回报率、传感器 FPS 及帧同步开关 100% 独立解耦）
-            if (Reg12_4D == 0x02 && Reg24_54 == 0x20 && DeadzoneRaw == 0x28 && CpiDownshift)  return 0; // ① V4P 原厂柔稳 (40 / 32)
+            // 纯死区 + 落地平滑 + 低速 CPI 降档（四档均保持原厂 b05:44[6]=1 关闭降档，与 USB 回报率、传感器 FPS 及帧同步开关 100% 独立解耦）
+            if (Reg12_4D == 0x02 && Reg24_54 == 0x20 && DeadzoneRaw == 0x28 && !CpiDownshift) return 0; // ① V4P 原厂柔稳 (40 / 32)
             if (Reg12_4D == 0x02 && Reg24_54 == 0x02 && DeadzoneRaw == 0x20 && !CpiDownshift) return 1; // ② V3P 经典均衡 (32 / 2)
             if (Reg12_4D == 0x02 && Reg24_54 == 0x02 && DeadzoneRaw == 0x00 && !CpiDownshift) return 2; // ③ 零死区微平滑 (0 / 2)
             if (Reg12_4D == 0x00 && Reg24_54 == 0x00 && DeadzoneRaw == 0x00 && !CpiDownshift) return 3; // ④ 零阻尼极限裸感 (0 / 0)
@@ -1272,8 +1273,8 @@ namespace ViperConfig4
 
         /// <summary>
         /// 升级安全迁移判定（纯函数，可供 --selftest 单测）：
-        /// 当驱动发现固件版本发生变化，或发现板载持久槽留有非法/历史高危状态（如倒挂 fpsOverride、低回报率裸 oc16k、无操作 fpsOverride=1 等），
-        /// 计划「清空全 8B 持久槽 + 干净重写安全基线」；对用户主动选择的合法低回报率 + 4K/8K/16K 组合直接放行。
+        /// 仅在板载 8B 持久槽存在非法/高危残留（如倒挂 fpsOverride、低回报率裸 oc16k、无操作 fpsOverride=1、fpsOverride=3 与 oc16k 冲突）时
+        /// 计划「清空全 8B 持久槽 + 干净重写安全基线」；对于从 v1.09 升级至 v1.13 且本身合法的 16K / 异步 / 独立刷新率配置完整保留，绝不误洗！
         /// </summary>
         public static FirmwareMigrationPlan PlanFirmwareMigration(string lastSeenFw, string curFw, DeviceSnapshot snap, bool zh)
         {
@@ -1287,28 +1288,29 @@ namespace ViperConfig4
             bool hasLegacyHazard = snap.Sensor.PersistActive &&
                 !IsLegalPersistentFpsCombo(snap.PollingRateHz, snap.Sensor.PersistFpsOverride, snap.Sensor.PersistOc16K);
 
-            if (!verChanged && !hasLegacyHazard)
+            if (!hasLegacyHazard)
                 return plan;
 
             plan.NeedCleanAndRewrite = true;
             plan.Reason = verChanged
                 ? string.Format(zh
-                    ? "检测到固件版本变更（v{0} → v{1}），已自动清空并安全重写 8B 板载持久槽，清除历史低回报率/实验残留。"
-                    : "Firmware version changed (v{0} -> v{1}); cleared & cleanly rewrote 8B persistent slot to prevent legacy hazards.", lastSeenFw, curFw)
+                    ? "检测到固件版本变更（v{0} → v{1}）且板载持久槽存在不兼容旧残留，已自动清空并安全重写 8B 持久槽。"
+                    : "Firmware version changed (v{0} -> v{1}) with incompatible legacy slot flags; cleared & cleanly rewrote 8B slot.", lastSeenFw, curFw)
                 : (zh
-                    ? "检测到板载 8B 持久槽存在历史旧版高危残留（独立 fpsOverride 或低回报率 16K 标志），已自动清空并安全重写。"
-                    : "Detected legacy hazardous flags in 8B persistent slot (fpsOverride or sub-8K 16K); cleared & cleanly rewrote.");
+                    ? "检测到板载 8B 持久槽存在历史旧版高危残留（独立 fpsOverride 或低回报率 16K 冲突标志），已自动清空并安全重写。"
+                    : "Detected legacy hazardous flags in 8B persistent slot (conflicting fpsOverride or sub-8K 16K); cleared & cleanly rewrote.");
 
             if (snap.Sensor.PersistActive)
             {
                 plan.DisableRest = (snap.Sensor.PersistFlags & 1) != 0;
                 plan.AngleSnapping = (snap.Sensor.PersistFlags & 2) != 0;
-                plan.CpiDownshift = (snap.Sensor.PersistFlags & 4) != 0;
+                // flags bit2 直接写入 b05:44[6]：1=关闭 CPI 降档（原厂），0=开启 CPI 降档
+                plan.CpiDownshift = (snap.Sensor.PersistFlags & 4) == 0;
                 plan.Deadzone = (byte)(snap.Sensor.PersistDeadzone & 0x3F);
                 plan.LandA = snap.Sensor.PersistLandA;
                 plan.LandB = snap.Sensor.PersistLandB;
                 // 若手感本身就是纯原厂基线且高危位已归零，直接保持清空态即可
-                plan.RewriteToStockEmpty = (plan.DisableRest && !plan.AngleSnapping && plan.CpiDownshift &&
+                plan.RewriteToStockEmpty = (plan.DisableRest && !plan.AngleSnapping && !plan.CpiDownshift &&
                     plan.Deadzone == 0x28 && plan.LandA == 0x02 && plan.LandB == 0x20);
             }
             else
@@ -1336,7 +1338,8 @@ namespace ViperConfig4
         public bool WritePersistentSensor16KAsync(bool disableRest, bool angleSnap, bool downshift, byte deadzone, byte landA, byte landB, byte fpsOverride)
         {
             if (fpsOverride > 4) fpsOverride = 0;
-            byte flags = (byte)((disableRest ? 1 : 0) | (angleSnap ? 2 : 0) | (downshift ? 4 : 0) | 0x18);
+            // flags bit2 (0x04) 直接写入 b05:44[6]：1=关闭 CPI 降档(0x44)，0=开启 CPI 降档(0x04)
+            byte flags = (byte)((disableRest ? 1 : 0) | (angleSnap ? 2 : 0) | (!downshift ? 4 : 0) | 0x18);
             byte dz = (byte)(deadzone & 0x3F);
             byte[] o; int st;
             if (!Exchange(MOUSE_TX, 11, 0x86, new byte[] { 3, flags, dz, landA, landB, fpsOverride }, 6, out o, out st))
@@ -1386,7 +1389,8 @@ namespace ViperConfig4
             // 帧同步关闭（自由异步）与 16K 锁相互斥
             if (frameSyncOff) oc16k = false;
             if (fpsOverride > 4) fpsOverride = 0;
-            byte flags = (byte)((disableRest ? 1 : 0) | (angleSnap ? 2 : 0) | (downshift ? 4 : 0) | (oc16k ? 8 : 0) | (frameSyncOff ? 16 : 0));
+            // flags bit2 (0x04) 直接写入 b05:44[6]：1=关闭 CPI 降档(0x44)，0=开启 CPI 降档(0x04)
+            byte flags = (byte)((disableRest ? 1 : 0) | (angleSnap ? 2 : 0) | (!downshift ? 4 : 0) | (oc16k ? 8 : 0) | (frameSyncOff ? 16 : 0));
             byte[] o; int st;
             if (!Exchange(MOUSE_TX, 11, 0x86, new byte[] { 3, flags, (byte)(deadzone & 0x3F), landA, landB, fpsOverride }, 6, out o, out st))
                 return false;
@@ -1569,13 +1573,186 @@ namespace ViperConfig4
                 return false;
             }
 
+            bool liveOk; string liveNote;
+            EnsureLiveSensorState(curHz, targetScanHz, fsOff, isWired, zh, out liveOk, out liveNote);
             string scanLabel = (targetScanHz / 1000) + "K";
-            string rebootTip = (ActivePid == 0x00E5)
-                ? (zh ? "，请拔掉 USB 线并将底部开关拨至 OFF 断电 5 秒以上重启后生效" : " — unplug USB and switch bottom power OFF for 5+ seconds to take effect")
-                : (zh ? "，请将鼠标底部电源开关拨至 OFF 断电 5 秒以上重启后生效" : " — switch bottom power OFF for 5+ seconds and turn back ON to take effect");
-            detail = string.Format(zh ? "已写入板载：{0} Hz + {1} 刷新率{2}" : "Saved to Flash: {0} Hz + {1} refresh{2}",
-                curHz, scanLabel, rebootTip);
+            detail = liveOk
+                ? string.Format(zh ? "已实时生效并写入板载：{0} Hz + {1} 刷新率（真实 SPI 已核验）" : "Live & saved to Flash: {0} Hz + {1} refresh (SPI verified)", curHz, scanLabel)
+                : string.Format(zh ? "已写入板载：{0} Hz + {1} 刷新率；{2}" : "Saved to Flash: {0} Hz + {1} refresh; {2}", curHz, scanLabel, liveNote);
             return ok;
+        }
+
+        /// <summary>
+        /// 按目标 (usbHz, targetScanHz, isWired, wantFsOff) 计算期望的 5 字节真实 SPI 寄存器态（供实时生效核验与 --selftest 共用）。
+        /// </summary>
+        public static LiveLockRegs BuildExpectedLiveLockRegs(int usbHz, int targetScanHz, bool isWired, bool wantFsOff)
+        {
+            int hz = usbHz > 0 ? usbHz : 1000;
+            int effScan = targetScanHz > 0 ? targetScanHz : DefaultScanHzForPolling(hz, isWired);
+            if (isWired && effScan < 8000) effScan = 8000;
+            if (effScan < hz) effScan = hz;
+            var r = new LiveLockRegs { Valid = true };
+            if (effScan >= 16000)
+            {
+                r.B24_40 = wantFsOff ? (byte)0x00 : (byte)0x41;
+                r.B24_41 = 0x10;
+                r.B24_46 = wantFsOff ? (byte)0x00 : (byte)0x80;
+                r.B6_57  = 0x64;
+                r.B6_53  = wantFsOff ? (byte)0x01 : (byte)0x02;
+            }
+            else if (effScan >= 8000)
+            {
+                r.B24_40 = wantFsOff ? (byte)0x00 : (byte)0x41;
+                r.B24_41 = 0x11;
+                r.B24_46 = wantFsOff ? (byte)0x00 : (byte)0x80;
+                r.B6_57  = 0x64;
+                r.B6_53  = wantFsOff ? (byte)0x01 : (byte)0x02;
+            }
+            else if (effScan >= 4000)
+            {
+                r.B24_40 = wantFsOff ? (byte)0x00 : (byte)0x41;
+                r.B24_41 = 0x12;
+                r.B24_46 = 0x00;
+                r.B6_57  = 0x32;
+                r.B6_53  = wantFsOff ? (byte)0x01 : (byte)0x02;
+            }
+            else if (effScan >= 2000)
+            {
+                r.B24_40 = wantFsOff ? (byte)0x00 : (byte)0x41;
+                r.B24_41 = 0x13;
+                r.B24_46 = 0x00;
+                r.B6_57  = 0x19;
+                r.B6_53  = wantFsOff ? (byte)0x01 : (byte)0x02;
+            }
+            else
+            {
+                r.B24_40 = wantFsOff ? (byte)0x00 : (byte)0x41;
+                r.B24_41 = 0x14;
+                r.B24_46 = 0x00;
+                r.B6_57  = 0x19;
+                r.B6_53  = wantFsOff ? (byte)0x01 : (byte)0x02;
+            }
+            return r;
+        }
+
+        static bool LiveRegsEqual(LiveLockRegs a, LiveLockRegs b)
+        {
+            return a != null && b != null && a.Valid && b.Valid &&
+                   a.B24_40 == b.B24_40 && a.B24_41 == b.B24_41 &&
+                   a.B24_46 == b.B24_46 && a.B6_57 == b.B6_57 && a.B6_53 == b.B6_53;
+        }
+
+        bool ApplyDirectAsyncRegs(byte targetB24_41)
+        {
+            bool ok = true;
+            ok &= SpiWriteVerified(24, 0x40, 0x00);
+            ok &= SpiWriteVerified(24, 0x41, targetB24_41);
+            ok &= SpiWriteVerified(24, 0x46, 0x00);
+            ok &= SpiWrite(7, 0x40, 0x41);
+            ok &= SpiWriteVerified(6, 0x53, 0x01);
+            ok &= SpiWrite(7, 0x40, 0x40);
+            return ok;
+        }
+
+        /// <summary>
+        /// 统一实时生效闭环（需先写完 8B 持久槽与目标 USB 回报率）：
+        /// 1) 读回真实 op=2 5B 寄存器，若已一致直接放行；
+        /// 2) 同 Mode 下 8K↔16K 锁相、任何锁相→异步（含 16K 锁相→16K/8K 异步）、8K↔16K 异步直接走零扰动 SPI 写入并读回验证；
+        /// 3) 无线模式下若需跨 Mode（如 1K/2K/4K→8K/16K 超采，或异步→恢复锁相），触发一次邻近轮询率重分发并强制用 op=2 5B 验真；
+        /// 4) 绝不虚报生效：仅当真实 op=2 5B 寄存器完全匹配期望态才返回 liveVerified=true，否则明确提示拔线/断电重启。
+        /// </summary>
+        public bool EnsureLiveSensorState(int targetUsbHz, int targetScanHz, bool wantFsOff, bool isWired, bool zh, out bool liveVerified, out string liveNote)
+        {
+            liveVerified = false;
+            liveNote = "";
+            int usbHz = targetUsbHz > 0 ? targetUsbHz : 1000;
+            LiveLockRegs exp = BuildExpectedLiveLockRegs(usbHz, targetScanHz, isWired, wantFsOff);
+
+            LiveLockRegs cur;
+            if (!ReadLiveLockRegs(out cur) || !cur.Valid)
+            {
+                liveNote = zh ? "读取实时寄存器失败，请唤醒鼠标或断电 5 秒重启生效" : "Failed reading live registers; wake mouse or power-cycle OFF 5+s";
+                return false;
+            }
+            if (LiveRegsEqual(cur, exp))
+            {
+                liveVerified = true;
+                ErrorReporter.Log("INFO", "EnsureLiveSensorState: already matched " + cur.ToShortHex());
+                return true;
+            }
+
+            // 快速通道 A：同在 Mode A 锁相态下切换 8K <-> 16K（零切档、零相位扰动）
+            if (!wantFsOff && exp.B6_57 == 0x64 && cur.B24_40 == 0x41 && cur.B24_46 == 0x80 && cur.B6_57 == 0x64 && cur.B6_53 == 0x02)
+            {
+                SpiWriteVerified(24, 0x41, exp.B24_41);
+                if (ReadLiveLockRegs(out cur) && LiveRegsEqual(cur, exp))
+                {
+                    liveVerified = true;
+                    ErrorReporter.Log("INFO", "EnsureLiveSensorState: direct 8K/16K lock switch OK -> " + cur.ToShortHex());
+                    return true;
+                }
+            }
+
+            // 快速通道 B：目标为异步且当前 b6:57 已处于目标 Mode（完美绕过固件 v1.13.00 从 16K 锁相 0x10 切异步被跳过的门禁）
+            bool sameBaseModeForAsync = (cur.B6_57 == exp.B6_57) && (exp.B6_57 != 0x19 || cur.B24_41 == exp.B24_41);
+            if (wantFsOff && sameBaseModeForAsync)
+            {
+                if (cur.B24_40 == 0x00 && cur.B24_46 == 0x00 && cur.B6_53 == 0x01)
+                    SpiWriteVerified(24, 0x41, exp.B24_41);
+                else
+                    ApplyDirectAsyncRegs(exp.B24_41);
+
+                if (ReadLiveLockRegs(out cur) && LiveRegsEqual(cur, exp))
+                {
+                    liveVerified = true;
+                    ErrorReporter.Log("INFO", "EnsureLiveSensorState: direct async switch OK -> " + cur.ToShortHex());
+                    return true;
+                }
+            }
+
+            // 无线通道 C：需要跨 Mode 重分发（如低回报率升 4K/8K/16K 刷新率，或异步切回锁相）-> 无线邻近档触发 MCU 重走 dispatch_sensor_mode + apply_persistent_cfg
+            if (!isWired)
+            {
+                int tmpHz = (usbHz == 8000) ? 4000 : ((usbHz == 4000) ? 2000 : ((usbHz == 2000) ? 1000 : 2000));
+                ErrorReporter.Log("INFO", string.Format("EnsureLiveSensorState: wireless mode re-dispatch {0}->{1}->{0}Hz (cur={2}, exp={3})",
+                    usbHz, tmpHz, cur.ToShortHex(), exp.ToShortHex()));
+                SetPollingRate(tmpHz);
+                Thread.Sleep(180);
+                SetPollingRate(usbHz);
+                Thread.Sleep(240);
+
+                if (ReadLiveLockRegs(out cur) && cur.Valid)
+                {
+                    if (LiveRegsEqual(cur, exp))
+                    {
+                        liveVerified = true;
+                        ErrorReporter.Log("INFO", "EnsureLiveSensorState: wireless re-dispatch verified OK -> " + cur.ToShortHex());
+                        return true;
+                    }
+                    // 兜底补写：若重分发已切入目标 Mode 的锁相/异步态仅差最终 b24:41 或异步序列，再做一次精准对齐
+                    if (!wantFsOff && exp.B6_57 == 0x64 && cur.B24_40 == 0x41 && cur.B24_46 == 0x80 && cur.B6_57 == 0x64 && cur.B6_53 == 0x02)
+                    {
+                        SpiWriteVerified(24, 0x41, exp.B24_41);
+                    }
+                    else if (wantFsOff && cur.B6_57 == exp.B6_57 && (exp.B6_57 != 0x19 || cur.B24_41 == exp.B24_41))
+                    {
+                        ApplyDirectAsyncRegs(exp.B24_41);
+                    }
+                    if (ReadLiveLockRegs(out cur) && LiveRegsEqual(cur, exp))
+                    {
+                        liveVerified = true;
+                        ErrorReporter.Log("INFO", "EnsureLiveSensorState: wireless re-dispatch + align OK -> " + cur.ToShortHex());
+                        return true;
+                    }
+                }
+            }
+
+            ErrorReporter.Log("WARN", string.Format("EnsureLiveSensorState: pending power-cycle (wired={0}, cur={1}, exp={2})",
+                isWired, cur != null ? cur.ToShortHex() : "N/A", exp.ToShortHex()));
+            liveNote = isWired
+                ? (zh ? "有线模式无法热恢复锁相/跨档，请拔插一次 USB 线（或断电 5 秒）立即生效" : "USB wired cannot hot-relock; replug USB cable (or power-cycle 5+s) to take effect")
+                : (zh ? "实时寄存器尚未切入目标态，请将底部开关拨至 OFF 断电 5 秒重启生效" : "Live registers pending; power-cycle bottom switch OFF 5+s to take effect");
+            return false;
         }
 
         public bool ClearPersistentSensor()
@@ -1590,14 +1767,18 @@ namespace ViperConfig4
 
         public bool RestoreStock8kSensorBaseline(int curPollingHz = 8000)
         {
-            // 若为 v1.06.00+，清除板载 Flash 持久化标志，恢复纯原厂基线寄存器（绝不在运行中切档重训）
+            // 若为 v1.06.00+，清除板载 Flash 持久化标志，恢复纯原厂基线寄存器
             bool dummyAct; byte a, b, c, d;
             if (ReadPersistentSensor(out dummyAct, out a, out b, out c, out d)) ClearPersistentSensor();
+            bool isWired = (ActivePid == 0x00E5);
+            int hz = curPollingHz > 0 ? curPollingHz : 8000;
+            bool liveOk; string liveNote;
+            EnsureLiveSensorState(hz, DefaultScanHzForPolling(hz, isWired), false, isWired, true, out liveOk, out liveNote);
             bool ok = true;
-            if (curPollingHz >= 8000) ok &= SpiWriteVerified(24, 0x41, 0x11);
+            if (hz >= 8000 || isWired) ok &= SpiWriteVerified(24, 0x41, 0x11);
             ok &= SpiModifyBits(0, 0x40, 0x80, 0x80); // DisableRest = ON
             ok &= SpiWriteVerified(0, 0x56, 0x00);    // AngleSnapping = OFF
-            ok &= SpiModifyBits(5, 0x44, 0x40, 0x40); // CpiDownshift = ON
+            ok &= SpiModifyBits(5, 0x44, 0x40, 0x40); // b05:44[6]=1: 关闭 CPI 降档（原厂默认 0x44）
             ok &= SpiModifyBits(6, 0x6B, 0x3F, 0x28); // RestDeadzone = 0x28 (stock)
             ok &= WriteLandingSmoothing(0x02, 0x20);  // LandingSmooth = stock (02 / 20)
             return ok;
@@ -1674,10 +1855,11 @@ namespace ViperConfig4
         }
 
         // 四档纯平滑+死区组合切换（与 USB 回报率、传感器 FPS、帧同步开关完全无关，绝不触碰频率与锁相！）
-        // 0 = ① V4P 原厂柔稳 (死区40 + 平滑32 + 静置降档开)
-        // 1 = ② V3P 经典均衡 (死区32 + 平滑2  + 静置降档关)
-        // 2 = ③ 零死区微平滑 (死区0  + 平滑2  + 静置降档关)
-        // 3 = ④ 零阻尼极限裸感 (死区0  + 平滑0  + 静置降档关)
+        // 四档均保持原厂 b05:44[6]=1 (0x44, 关闭低速 CPI 降档)
+        // 0 = ① V4P 原厂柔稳 (死区40 + 平滑32 + 关降档)
+        // 1 = ② V3P 经典均衡 (死区32 + 平滑2  + 关降档)
+        // 2 = ③ 零死区微平滑 (死区0  + 平滑2  + 关降档)
+        // 3 = ④ 零阻尼极限裸感 (死区0  + 平滑0  + 关降档)
         public bool ApplyQuickPreset(int presetIdx, bool persistSupported, out string detail, int curPollingHz = 8000)
         {
             detail = "";
@@ -1685,24 +1867,24 @@ namespace ViperConfig4
 
             byte targetDz;
             byte landA, landB;
-            bool downshift;
+            bool downshift = false; // false = 关闭 CPI 降档 (b05:44[6]=1 -> 0x44, 雷蛇原厂默认)
             string desc;
             switch (presetIdx)
             {
                 case 0:
-                    targetDz = 0x28; landA = 0x02; landB = 0x20; downshift = true;
+                    targetDz = 0x28; landA = 0x02; landB = 0x20;
                     desc = "已切至 ① V4P 原厂柔稳组合（死区 40 · 平滑 32 · 不改回报率与帧率）";
                     break;
                 case 1:
-                    targetDz = 0x20; landA = 0x02; landB = 0x02; downshift = false;
+                    targetDz = 0x20; landA = 0x02; landB = 0x02;
                     desc = "已切至 ② V3P 经典均衡组合（死区 32 · 平滑 2 · 已存入板载）";
                     break;
                 case 2:
-                    targetDz = 0x00; landA = 0x02; landB = 0x02; downshift = false;
+                    targetDz = 0x00; landA = 0x02; landB = 0x02;
                     desc = "已切至 ③ 零死区微平滑组合（死区 0 · 平滑 2 · 已存入板载）";
                     break;
                 default:
-                    targetDz = 0x00; landA = 0x00; landB = 0x00; downshift = false;
+                    targetDz = 0x00; landA = 0x00; landB = 0x00;
                     desc = "已切至 ④ 零阻尼极限裸感组合（死区 0 · 平滑 0 · 已存入板载）";
                     break;
             }
@@ -1742,7 +1924,7 @@ namespace ViperConfig4
             else
             {
                 ok &= SpiModifyBits(0, 0x40, 0x80, 0x80);
-                ok &= SpiModifyBits(5, 0x44, 0x40, downshift ? (byte)0x40 : (byte)0x00);
+                ok &= SpiModifyBits(5, 0x44, 0x40, downshift ? (byte)0x00 : (byte)0x40);
                 ok &= SpiModifyBits(6, 0x6B, 0x3F, targetDz);
                 ok &= WriteLandingSmoothing(landA, landB);
             }
@@ -1808,19 +1990,27 @@ namespace ViperConfig4
             return false;
         }
 
-        // 独立切换帧同步与传感器刷新率（v1.13.00+ 全组合自由开关帧同步；保留合法 fpsOverride=2/3/4；旧固件保持分级门禁）
+        // 独立切换帧同步与传感器刷新率（v1.13.00+ 全组合自由开关帧同步；保留合法 fpsOverride=2/3/4；写完即走实时生效+op=2验真）
         public bool ApplyFrameSyncAnd16K(SensorTelemetry cur, bool frameSyncOn, bool oc16k, bool isV7, bool zh, out string detail, int curPollingHz = 8000, bool supports16KAsync = false, byte fpsOverride = 0)
         {
+            bool liveVerified;
+            return ApplyFrameSyncAnd16K(cur, frameSyncOn, oc16k, isV7, zh, out detail, out liveVerified, curPollingHz, supports16KAsync, fpsOverride);
+        }
+
+        public bool ApplyFrameSyncAnd16K(SensorTelemetry cur, bool frameSyncOn, bool oc16k, bool isV7, bool zh, out string detail, out bool liveVerified, int curPollingHz = 8000, bool supports16KAsync = false, byte fpsOverride = 0)
+        {
             detail = "";
+            liveVerified = false;
             if (!frameSyncOn && !supports16KAsync) oc16k = false;
             int usbHz = curPollingHz > 0 ? curPollingHz : 8000;
+            bool isWired = (ActivePid == 0x00E5);
             bool low16 = oc16k && usbHz < 8000 && fpsOverride == 4;
-            if (usbHz < 8000 && !low16) oc16k = false;
+            if (usbHz < 8000 && !low16 && !isWired) oc16k = false;
             byte safeFpsOv = 0;
             if (low16) safeFpsOv = 4;
             else if (!oc16k && (fpsOverride == 2 || fpsOverride == 3) && IsIndependentFpsAllowed(usbHz, fpsOverride))
                 safeFpsOv = fpsOverride;
-            int targetScanHz = oc16k ? 16000 : (safeFpsOv > 0 ? FpsModeToHz(safeFpsOv) : usbHz);
+            int targetScanHz = oc16k ? 16000 : (safeFpsOv > 0 ? FpsModeToHz(safeFpsOv) : DefaultScanHzForPolling(usbHz, isWired));
             int effectiveHz = Math.Max(usbHz, targetScanHz == 16000 ? 8000 : targetScanHz);
             string comboTag = string.Format(zh ? "{0} Hz + {1}K 刷新率" : "{0} Hz + {1}K refresh", usbHz, targetScanHz / 1000);
 
@@ -1836,18 +2026,12 @@ namespace ViperConfig4
             {
                 if (cur.PersistSupported)
                     ok &= WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, oc16k, false, safeFpsOv);
-                string baseNote;
-                bool baseLocked = CheckLockHealthy(usbHz, targetScanHz, targetScanHz, out baseNote, zh);
-                if (baseLocked && effectiveHz >= 8000 && safeFpsOv == 0)
-                    ok &= SpiWriteVerified(24, 0x41, oc16k ? (byte)0x10 : (byte)0x11);
-                string lockNote = baseNote;
-                bool lockedNow = baseLocked && CheckLockHealthy(usbHz, targetScanHz, targetScanHz, out lockNote, zh);
-                string tail = isV7 ? (zh ? "（已写入板载，重启有效）" : " (saved to Flash — persists reboot)")
+                string liveNote;
+                EnsureLiveSensorState(usbHz, targetScanHz, false, isWired, zh, out liveVerified, out liveNote);
+                string tail = isV7 ? (zh ? "（已实时生效并写入板载）" : " (live & saved to Flash)")
                                    : (zh ? "（当前 v1.06 仅本次有效，刷入新版固件可重启保持）" : " (live only on v1.06; update FW to persist)");
-                if (safeFpsOv > 0)
-                    detail = string.Format(zh ? "{0}（帧同步开）已写入板载，请拔线断电 ≥5 秒重启生效" : "{0} (Frame Sync ON) saved — power-cycle OFF 5+s", comboTag);
-                else if (!lockedNow)
-                    detail = (zh ? "帧同步设置已写入板载；" : "Frame Sync saved to Flash; ") + lockNote;
+                if (!liveVerified)
+                    detail = string.Format(zh ? "{0}（帧同步开）已写入板载；{1}" : "{0} (Frame Sync ON) saved to Flash; {1}", comboTag, liveNote);
                 else if (oc16k)
                     detail = string.Format(zh ? "帧同步已开 · {0} 已激活" : "Frame Sync ON · {0} Active", comboTag) + tail;
                 else
@@ -1859,30 +2043,35 @@ namespace ViperConfig4
                     ok &= WritePersistentSensor16KAsync(disRest, angSnap, downsh, dz, landA, landB, safeFpsOv);
                 else
                     ok = false;
-                detail = ok
-                    ? string.Format(zh ? "{0}（异步）已写入板载，请拔线并将底部开关拨至 OFF 断电 ≥5 秒重启生效" : "{0} (Async) saved to Flash — power-cycle OFF 5+s to take effect", comboTag)
-                    : (zh ? "写入 16K 异步持久槽失败，请唤醒鼠标后重试。" : "Failed writing 16K Async persistent slot.");
+                if (ok)
+                {
+                    string liveNote;
+                    EnsureLiveSensorState(usbHz, targetScanHz, true, isWired, zh, out liveVerified, out liveNote);
+                    detail = liveVerified
+                        ? string.Format(zh ? "{0}（16K 异步）已实时生效并写入板载（真实 SPI 已核验）！" : "{0} (16K Async) is LIVE & saved to Flash (SPI verified)!", comboTag)
+                        : string.Format(zh ? "{0}（16K 异步）已写入板载；{1}" : "{0} (16K Async) saved to Flash; {1}", comboTag, liveNote);
+                }
+                else
+                {
+                    detail = zh ? "写入 16K 异步持久槽失败，请唤醒鼠标后重试。" : "Failed writing 16K Async persistent slot.";
+                }
             }
             else
             {
                 if (cur.PersistSupported)
                 {
-                    // op=3 写持久槽同时会由固件内部 apply_persistent_cfg 按真实 (b24:41, b6:57) 安全执行，
-                    // 绝不再从驱动侧盲写硬编码 b24:41=0x11，确保 4K/2K/1K 异步分频不被破坏！
                     ok &= WritePersistentSensor(disRest, angSnap, downsh, dz, landA, landB, false, true, safeFpsOv);
                 }
                 else if (effectiveHz >= 8000)
                 {
-                    // 仅老版 v1.06 无持久槽时沿用 8K 临时 SPI 写
-                    ok &= SpiWriteVerified(24, 0x40, 0x00);
-                    ok &= SpiWriteVerified(24, 0x41, 0x11);
-                    ok &= SpiWriteVerified(24, 0x46, 0x00);
-                    ok &= SpiWrite(7, 0x40, 0x41);
-                    ok &= SpiWriteVerified(6, 0x53, 0x01);
-                    ok &= SpiWrite(7, 0x40, 0x40);
+                    ok &= ApplyDirectAsyncRegs(0x11);
                 }
-                string tail = isV7 ? (zh ? "（已写入板载，建议拔线并将底部开关拨至 OFF 断电 ≥5 秒重启完全生效）" : " (saved to Flash — power-cycle OFF 5+s to take full effect)")
-                                   : (zh ? "（当前 v1.06 仅本次有效，刷入新版固件可重启保持）" : " (live only on v1.06; update FW to persist)");
+                string liveNote = "";
+                if (ok) EnsureLiveSensorState(usbHz, targetScanHz, true, isWired, zh, out liveVerified, out liveNote);
+                string tail = isV7
+                    ? (liveVerified ? (zh ? "（已实时生效并写入板载）" : " (live & saved to Flash)")
+                                    : (zh ? "（已写入板载；" + liveNote + "）" : " (saved to Flash; " + liveNote + ")"))
+                    : (zh ? "（当前 v1.06 仅本次有效，刷入新版固件可重启保持）" : " (live only on v1.06; update FW to persist)");
                 detail = string.Format(zh ? "帧同步已关闭（{0} 异步）" : "Frame Sync OFF ({0} Async)", comboTag) + tail;
             }
             return ok;
@@ -1982,7 +2171,7 @@ namespace ViperConfig4
                     {
                         ok &= SpiModifyBits(0, 0x40, 0x80, ts.DisableRest ? (byte)0x80 : (byte)0x00);
                         ok &= SpiWriteVerified(0, 0x56, ts.AngleSnapping == 1 ? (byte)0x0D : (byte)0x00);
-                        ok &= SpiModifyBits(5, 0x44, 0x40, ts.CpiDownshift ? (byte)0x40 : (byte)0x00);
+                        ok &= SpiModifyBits(5, 0x44, 0x40, ts.CpiDownshift ? (byte)0x00 : (byte)0x40);
                         ok &= SpiModifyBits(6, 0x6B, 0x3F, (byte)ts.DeadzoneRaw);
                         ok &= WriteLandingSmoothing(ts.Reg12_4D, ts.Reg24_54);
                     }

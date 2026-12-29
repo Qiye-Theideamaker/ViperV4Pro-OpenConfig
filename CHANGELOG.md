@@ -6,6 +6,29 @@
 
 ---
 
+## [v1.13.04] - 2026-12-30（驱动更新：修复 b05:44[6] 低速 CPI 降档极性 + 恢复即改即生效闭环核验 + 升级迁移无损保留，无需重刷固件）
+
+> **仅驱动更新（无需重刷固件）**：本版本只更新驱动客户端为 **`v1.13.04`**，固件本体仍保持 **`v1.13.00`**（0 字节改动）。已刷 `v1.13.00` 的用户直接替换新版驱动并重按一次常用手感预设（或取消勾选「低速 CPI 降档」后保存）即可将板载持久槽刷新至正确极性。
+
+- **修复 `b05:44[6]` 低速 CPI 降档寄存器极性写反**：
+  - 核实硬件真实极性：`b05:44[6] = 1`（`0x44`，原厂默认）为**关闭**低速 CPI 降档，`bit 6 = 0`（`0x04`）为**开启**低速 CPI 降档；
+  - 修正驱动层读取、持久化标志位编码与非持久 SPI 兜底写入，四套一键手感预设（①/②/③/④）统一保持原厂关闭降档（`0x44`），彻底解决旧版预设 ②/③/④ 误开低速降档导致高 DPI 慢速微动发粘的问题；
+  - 同步更新界面开关文案、[TECHNICAL_NOTES.md](docs/TECHNICAL_NOTES.md) 与 `--selftest` 极性断言。
+- **恢复免断电即改即生效（`EnsureLiveSensorState` 真实 `op=2` 5B 寄存器闭环核验）**：
+  - 修正「应用当前页修改」执行顺序为**先写入 8B 板载持久槽 → 再切换 USB 回报率 → 执行真实 `op=2` 5B 寄存器闭环核验与实时切换**，彻底解决旧版「界面已更新但传感器仍停留在旧频率/旧帧同步态」的假生效问题；
+  - 补齐 `16K 锁相 ↔ 16K/8K 异步`、`8K ↔ 16K 锁相/异步` 及无线跨档刷新率/异步回锁的实时生效路径；仅在有线模式硬件无法热切回锁相时给出如实断电提示，不再无差别弹窗要求每次断电 5 秒。
+- **无损升级迁移与连接稳定性修复**：
+  - 优化 `PlanFirmwareMigration`，仅在检测到真正非法/倒挂/冲突的旧残留时才清槽重写，完整保留从 `v1.09` 升级至 `v1.13` 用户的合法 16K / 异步 / 独立刷新率配置，并将迁移提前至首次连接阶段执行，避免保存后被误回滚；
+  - 修复热插拔 `RefreshDevices()` 双重读盘问题并适当放宽热插拔防抖间隔（`500 ms → 900 ms`），提升无线切线稳定性。
+
+### English Changelog (Driver `v1.13.04` · `b05:44[6]` Polarity Fix · Live Switch Verification · Safe Migration — No Firmware Reflash Needed)
+
+- **Fixed Inverted `b05:44[6]` Low-Speed CPI Downshift Polarity**: Corrected register polarity (`bit 6 = 1` / `0x44` = Downshift **OFF** as factory stock; `bit 6 = 0` / `0x04` = Downshift **ON**) across telemetry reads, persistent slot flags, all 4 one-click presets (all now preserve `0x44` Downshift OFF), fallback SPI writes, UI labels, technical docs, and `--selftest` assertions.
+- **Restored Instant Live Switching with `op=2` 5B Verification (`EnsureLiveSensorState`)**: Reordered `ApplyCurrentPage()` to write the 8B persistent slot before switching polling rate and verifying the live 5B sensor registers, fixing "fake active" UI states and restoring live transitions for `8K/16K` lock/async and wireless refresh upgrades (only prompting a 5s power-cycle when wired hardware cannot hot-relock).
+- **Lossless Upgrade Migration & Hotplug Stability**: Narrowed `PlanFirmwareMigration` to clear only genuinely conflicting/inverted legacy flags (preserving valid `v1.09 -> v1.13` setups), moved migration to initial connect, and fixed a `RefreshDevices()` double-read race on hotplug.
+
+---
+
 ## [v1.13.03] - 2026-12-28（紧急安全更新：防变砖原厂硬件特征校验 + 全新流式 UI 优化 + 接收器 3 路灯光对齐 + 免管理员更新与系统托盘）
 
 > **紧急更新与兼容性说明**：近期收到极个别用户刷写异常/变砖反馈，经排查均与非原厂标准硬件差异有关。本版本作为紧急安全更新，将驱动客户端升级至 **`v1.13.03`** 并同步升级离线补丁生成器 **`PatchBuilderV7.cs`**（内置原厂硬件特征强校验）。固件本体仍保持 **`v1.13.00`**，已刷 `v1.13.00` 的正品用户直接替换新版驱动即可，无需重刷固件。
